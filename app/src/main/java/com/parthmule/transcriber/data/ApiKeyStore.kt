@@ -111,6 +111,12 @@ class ApiKeyStore(
 
     fun hasKey(): Boolean = loadKey() != null
 
+    /**
+     * Fast non-blocking check for whether encrypted key bytes exist in SharedPreferences.
+     * Call [hasKey] on a background dispatcher to verify Keystore decryption.
+     */
+    fun hasStoredKeyCiphertext(): Boolean = !prefs.getString(KEY_API_CIPHERTEXT).isNullOrBlank()
+
     fun forgetKey() {
         prefs.putString(KEY_API_CIPHERTEXT, null)
         prefs.putBoolean(KEY_ZDR_ACKNOWLEDGED, false)

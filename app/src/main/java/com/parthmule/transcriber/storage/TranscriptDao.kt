@@ -10,6 +10,17 @@ interface TranscriptDao {
     @Query("SELECT * FROM transcripts ORDER BY createdAtMillis DESC")
     fun observeAll(): Flow<List<TranscriptEntity>>
 
+    @Query(
+        """
+        SELECT id, title, durationSeconds, modelId, status, completedChunks, totalChunks,
+               substr(transcriptText, 1, 200) AS previewText,
+               totalCost, createdAtMillis, updatedAtMillis
+        FROM transcripts
+        ORDER BY createdAtMillis DESC
+        """,
+    )
+    fun observeSummaries(): Flow<List<TranscriptSummary>>
+
     @Query("SELECT * FROM transcripts WHERE id = :id LIMIT 1")
     fun observeById(id: String): Flow<TranscriptEntity?>
 

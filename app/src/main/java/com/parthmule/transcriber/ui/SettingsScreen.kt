@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,13 +67,17 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var hasSavedKey by remember { mutableStateOf(apiKeyStore.hasKey()) }
+    var hasSavedKey by remember { mutableStateOf(apiKeyStore.hasStoredKeyCiphertext()) }
     var keyInput by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
     var zdrAcknowledged by remember { mutableStateOf(apiKeyStore.isZdrAcknowledged()) }
     var selectedModelId by remember { mutableStateOf(apiKeyStore.selectedModelId()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var testingKey by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        hasSavedKey = withContext(Dispatchers.IO) { apiKeyStore.hasKey() }
+    }
 
     Scaffold(
         topBar = {
@@ -148,13 +153,17 @@ fun SettingsScreen(
                                     statusMessage = "Paste a non-empty OpenRouter API key first."
                                     return@Button
                                 }
-                                apiKeyStore.saveKey(trimmed)
-                                keyInput = ""
-                                showKey = false
-                                hasSavedKey = true
-                                zdrAcknowledged = apiKeyStore.isZdrAcknowledged()
-                                onSettingsChanged()
-                                statusMessage = "API key saved securely in Android Keystore."
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        apiKeyStore.saveKey(trimmed)
+                                    }
+                                    keyInput = ""
+                                    showKey = false
+                                    hasSavedKey = true
+                                    zdrAcknowledged = apiKeyStore.isZdrAcknowledged()
+                                    onSettingsChanged()
+                                    statusMessage = "API key saved securely in Android Keystore."
+                                }
                             },
                         ) {
                             Text("Save Key")
@@ -162,12 +171,16 @@ fun SettingsScreen(
 
                         OutlinedButton(
                             onClick = {
-                                apiKeyStore.forgetKey()
-                                keyInput = ""
-                                hasSavedKey = false
-                                zdrAcknowledged = false
-                                onSettingsChanged()
-                                statusMessage = "Saved API key removed."
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        apiKeyStore.forgetKey()
+                                    }
+                                    keyInput = ""
+                                    hasSavedKey = false
+                                    zdrAcknowledged = false
+                                    onSettingsChanged()
+                                    statusMessage = "Saved API key removed."
+                                }
                             },
                             enabled = hasSavedKey,
                         ) {
@@ -188,15 +201,12 @@ fun SettingsScreen(
                         OutlinedButton(
                             enabled = hasSavedKey && !testingKey,
                             onClick = {
-                                val savedKey = apiKeyStore.loadKey()
-                                if (savedKey == null) {
-                                    statusMessage = "No saved API key found."
-                                    return@OutlinedButton
-                                }
                                 testingKey = true
                                 statusMessage = "Checking key and approved ZDR models…"
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) {
+                                        val savedKey = apiKeyStore.loadKey()
+                                            ?: return@withContext "No saved API key found."
                                         try {
                                             val keyStatus = apiClient.checkKey(savedKey)
                                             val models = apiClient.listAvailableModels(savedKey)

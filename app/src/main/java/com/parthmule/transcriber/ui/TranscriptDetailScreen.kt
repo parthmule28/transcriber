@@ -13,9 +13,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -37,6 +37,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -96,6 +97,14 @@ fun TranscriptDetailScreen(
     val canRetry = transcript.status != JobStatus.COMPLETED.name &&
         transcript.status != JobStatus.RUNNING.name &&
         transcript.cachedAudioPath?.let { File(it).isFile } == true
+    val paragraphs by produceState(
+        initialValue = emptyList<String>(),
+        key1 = transcript.transcriptText,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            splitIntoDisplayParagraphs(transcript.transcriptText)
+        }
+    }
 
     if (confirmDelete) {
         AlertDialog(
@@ -196,61 +205,80 @@ fun TranscriptDetailScreen(
             }
         },
     ) { innerPadding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = buildMetadataSummary(transcript, modelDisplayName),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (transcript.errorMessage != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                    ),
-                ) {
+            item(key = "header") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = transcript.errorMessage,
-                        modifier = Modifier.padding(14.dp),
+                        text = buildMetadataSummary(transcript, modelDisplayName),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
+                    if (transcript.errorMessage != null) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                            ),
+                        ) {
+                            Text(
+                                text = transcript.errorMessage,
+                                modifier = Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+
+                    if (canRetry) {
+                        Button(
+                            onClick = { onRetry(transcript) },
+                            enabled = !isJobRunning,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (transcript.completedChunks > 0) {
+                                    "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
+                                } else {
+                                    "Retry Transcription"
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
-            if (canRetry) {
-                Button(
-                    onClick = { onRetry(transcript) },
-                    enabled = !isJobRunning,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+            if (transcript.transcriptText.isBlank()) {
+                item(key = "empty") {
                     Text(
-                        if (transcript.completedChunks > 0) {
-                            "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
-                        } else {
-                            "Retry Transcription"
-                        },
+                        text = "No transcript text yet.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            } else {
+                itemsIndexed(
+                    items = paragraphs,
+                    key = { index, _ -> "p-$index" },
+                ) { _, paragraph ->
+                    SelectionContainer {
+                        Text(
+                            text = paragraph,
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
                 }
             }
 
-            SelectionContainer {
-                Text(
-                    text = transcript.transcriptText.ifBlank { "No transcript text yet." },
-                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
+            item(key = "spacer") { Spacer(modifier = Modifier.height(16.dp)) }
         }
     }
 }
@@ -276,16 +304,4 @@ private fun suggestTxtFilename(title: String): String {
     val withoutExtension = title.substringBeforeLast('.', missingDelimiterValue = title)
     val sanitized = withoutExtension.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "transcript" }
     return "$sanitized.txt"
-}
-
-internal fun formatDuration(seconds: Double): String {
-    val totalSeconds = seconds.toLong().coerceAtLeast(0L)
-    val hours = totalSeconds / 3600L
-    val minutes = (totalSeconds % 3600L) / 60L
-    val secs = totalSeconds % 60L
-    return if (hours > 0L) {
-        String.format("%d:%02d:%02d", hours, minutes, secs)
-    } else {
-        String.format("%d:%02d", minutes, secs)
-    }
 }

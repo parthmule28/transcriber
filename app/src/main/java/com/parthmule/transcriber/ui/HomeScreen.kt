@@ -42,7 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.parthmule.transcriber.service.ActiveJobState
 import com.parthmule.transcriber.storage.JobStatus
-import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.storage.TranscriptSummary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,7 +51,7 @@ fun HomeScreen(
     hasApiKey: Boolean,
     zdrAcknowledged: Boolean,
     activeJob: ActiveJobState?,
-    transcripts: List<TranscriptEntity>,
+    transcripts: List<TranscriptSummary>,
     isStartingJob: Boolean,
     statusError: String?,
     onAudioSelected: (Uri) -> Unit,
@@ -376,7 +376,7 @@ fun HomeScreen(
 
 @Composable
 private fun TranscriptHistoryCard(
-    entity: TranscriptEntity,
+    entity: TranscriptSummary,
     onClick: () -> Unit,
 ) {
     Card(
@@ -416,9 +416,9 @@ private fun TranscriptHistoryCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
-            if (entity.transcriptText.isNotBlank()) {
+            if (entity.previewText.isNotBlank()) {
                 Text(
-                    text = entity.transcriptText,
+                    text = entity.previewText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
