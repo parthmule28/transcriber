@@ -3,6 +3,7 @@ package com.parthmule.transcriber.network
 import com.parthmule.transcriber.domain.TranscriptAssembler
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
 import kotlin.math.min
@@ -74,13 +75,13 @@ class ChunkTranscriptionRunner(
 
         val concurrency = Semaphore(initialConcurrency.coerceAtLeast(1))
         val serialLock = Semaphore(1)
-        @Volatile var throttledToSerial = false
+        val throttledToSerial = AtomicBoolean(false)
 
         val jobs = chunks.map { chunk ->
             async {
-                val activePermit = if (throttledToSerial) serialLock else concurrency
+                val activePermit = if (throttledToSerial.get()) serialLock else concurrency
                 activePermit.withPermit {
-                    if (throttledToSerial && activePermit !== serialLock) {
+                    if (throttledToSerial.get() && activePermit !== serialLock) {
                         serialLock.withPermit {
                             processChunk(
                                 apiKey = apiKey,
@@ -92,7 +93,7 @@ class ChunkTranscriptionRunner(
                                 failed = failed,
                                 costs = costs,
                                 hasMissingCost = hasMissingCost,
-                                onThrottle = { throttledToSerial = true },
+                                onThrottle = { throttledToSerial.set(true) },
                                 onEvent = onEvent,
                             )
                         }
@@ -107,7 +108,7 @@ class ChunkTranscriptionRunner(
                             failed = failed,
                             costs = costs,
                             hasMissingCost = hasMissingCost,
-                            onThrottle = { throttledToSerial = true },
+                            onThrottle = { throttledToSerial.set(true) },
                             onEvent = onEvent,
                         )
                     }
