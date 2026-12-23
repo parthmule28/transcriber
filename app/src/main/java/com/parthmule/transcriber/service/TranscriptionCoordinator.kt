@@ -20,7 +20,11 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 interface AudioSourcePreparer {
     fun probeDurationSeconds(audioFile: File): Double
@@ -39,7 +43,11 @@ interface AudioSourcePreparer {
 
     fun openSession(audioFile: File): AudioExtractionSession = object : AudioExtractionSession {
         override val info: AudioProbeInfo by lazy { probeAudio(audioFile) }
-        override fun extractChunk(chunk: AudioChunk, outputDir: File): ExtractedChunk =
+        override fun extractChunk(
+            chunk: AudioChunk,
+            outputDir: File,
+            isCancelled: () -> Boolean,
+        ): ExtractedChunk =
             this@AudioSourcePreparer.extractChunk(audioFile, chunk, outputDir, info.mimeType)
         override fun close() {}
     }
@@ -215,7 +223,8 @@ class TranscriptionCoordinator(
                                 ),
                             )
                         }
-                        val extracted = session.extractChunk(span, jobTempDir)
+                        val ctx = currentCoroutineContext()
+                        val extracted = session.extractChunk(span, jobTempDir) { !ctx.isActive }
                         fileToChunkIndex[extracted.file.absolutePath] = span.index
                         PreparedChunk(span.index, extracted.file, extracted.mimeType)
                     },
@@ -259,7 +268,7 @@ class TranscriptionCoordinator(
                 } else {
                     null
                 }
-                val errorMessage = runReport.failedChunks.values.firstOrNull()?.userMessage
+                val errorMessage = runReport.primaryError()?.userMessage
                 val remainingCachedPath = if (isComplete) {
                     audioFile.delete()
                     null
@@ -286,23 +295,25 @@ class TranscriptionCoordinator(
                 return finalEntity
             }
         } catch (cancelled: CancellationException) {
-            store.upsertTranscript(
-                TranscriptEntity(
-                    id = jobId,
-                    title = title,
-                    cachedAudioPath = sourceAudioPath,
-                    durationSeconds = durationSeconds,
-                    modelId = modelId,
-                    status = JobStatus.CANCELLED.name,
-                    completedChunks = completedText.size,
-                    totalChunks = totalChunks,
-                    transcriptText = TranscriptAssembler.assemble(completedText),
-                    totalCost = null,
-                    errorMessage = "Transcription cancelled. You can resume anytime.",
-                    createdAtMillis = createdAt,
-                    updatedAtMillis = nowMillis(),
-                ),
-            )
+            withContext(NonCancellable) {
+                store.upsertTranscript(
+                    TranscriptEntity(
+                        id = jobId,
+                        title = title,
+                        cachedAudioPath = sourceAudioPath,
+                        durationSeconds = durationSeconds,
+                        modelId = modelId,
+                        status = JobStatus.CANCELLED.name,
+                        completedChunks = completedText.size,
+                        totalChunks = totalChunks,
+                        transcriptText = TranscriptAssembler.assemble(completedText),
+                        totalCost = null,
+                        errorMessage = "Transcription cancelled. You can resume anytime.",
+                        createdAtMillis = createdAt,
+                        updatedAtMillis = nowMillis(),
+                    ),
+                )
+            }
             throw cancelled
         } catch (error: Exception) {
             val userMessage = (error as? OpenRouterException)?.userMessage
