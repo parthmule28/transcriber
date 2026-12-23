@@ -4,6 +4,7 @@ import android.media.MediaPlayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,18 +14,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +37,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.delay
@@ -49,6 +56,7 @@ fun AudioPlayerCard(
     var positionMs by remember(audioFile.absolutePath) { mutableIntStateOf(0) }
     var isSeeking by remember(audioFile.absolutePath) { mutableStateOf(false) }
     var seekDraftMs by remember(audioFile.absolutePath) { mutableIntStateOf(0) }
+    var speed by rememberSaveable { mutableFloatStateOf(1f) }
     var loadError by remember(audioFile.absolutePath) { mutableStateOf<String?>(null) }
 
     DisposableEffect(audioFile.absolutePath) {
@@ -96,6 +104,44 @@ fun AudioPlayerCard(
         }
     }
 
+    // Setting a speed on a paused MediaPlayer starts it, so this only acts during playback.
+    // Some Samsung and HONOR devices reject a new PlaybackParams, so the player's own is reused.
+    fun applySpeed() {
+        val player = mediaPlayer ?: return
+        if (!isPrepared || !isPlaying) return
+        val targetSpeed = speed
+        runCatching {
+            player.playbackParams = player.playbackParams.apply {
+                this.speed = targetSpeed
+                pitch = 1.0f
+            }
+        }
+    }
+
+    fun seekTo(targetMs: Int) {
+        val player = mediaPlayer ?: return
+        runCatching { player.seekTo(targetMs) }
+        positionMs = targetMs
+        applySpeed()
+    }
+
+    fun togglePlayback() {
+        val player = mediaPlayer ?: return
+        if (isPlaying) {
+            runCatching { player.pause() }
+            isPlaying = false
+            return
+        }
+        if (durationMs > 0 && positionMs >= durationMs) {
+            seekTo(0)
+        }
+        runCatching {
+            player.start()
+            isPlaying = true
+        }
+        applySpeed()
+    }
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -112,76 +158,88 @@ fun AudioPlayerCard(
                     color = colors.error,
                 )
             } else {
+                val shownMs = if (isSeeking) seekDraftMs else positionMs
+                val maxMs = durationMs.coerceAtLeast(1)
+                val canSeek = isPrepared && durationMs > 0
+                Slider(
+                    value = shownMs.coerceIn(0, maxMs).toFloat(),
+                    onValueChange = { value ->
+                        isSeeking = true
+                        seekDraftMs = value.toInt()
+                    },
+                    onValueChangeFinished = {
+                        seekTo(seekDraftMs)
+                        isSeeking = false
+                    },
+                    valueRange = 0f..maxMs.toFloat(),
+                    enabled = canSeek,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = formatDuration(shownMs / 1000.0),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Text(
+                        text = formatDuration(durationMs / 1000.0),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    FilledTonalIconButton(
-                        enabled = isPrepared,
-                        onClick = {
-                            val player = mediaPlayer ?: return@FilledTonalIconButton
-                            if (isPlaying) {
-                                runCatching { player.pause() }
-                                isPlaying = false
-                            } else {
-                                if (durationMs > 0 && positionMs >= durationMs) {
-                                    runCatching { player.seekTo(0) }
-                                    positionMs = 0
-                                }
-                                runCatching {
-                                    player.start()
-                                    isPlaying = true
-                                }
-                            }
-                        },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (isPlaying) {
-                            PauseBarsIcon(
-                                color = colors.onSecondaryContainer,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = "Play",
-                            )
+                        TextButton(
+                            onClick = { seekTo(skipTarget(positionMs, durationMs, -SKIP_MS)) },
+                            enabled = canSeek,
+                            modifier = Modifier.semantics { contentDescription = "Skip back 10 seconds" },
+                        ) {
+                            Text("-10s")
+                        }
+                        FilledTonalIconButton(enabled = isPrepared, onClick = ::togglePlayback) {
+                            if (isPlaying) {
+                                PauseBarsIcon(
+                                    color = colors.onSecondaryContainer,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .semantics { contentDescription = "Pause" },
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Play",
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = { seekTo(skipTarget(positionMs, durationMs, SKIP_MS)) },
+                            enabled = canSeek,
+                            modifier = Modifier.semantics { contentDescription = "Skip forward 10 seconds" },
+                        ) {
+                            Text("+10s")
                         }
                     }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        val shownMs = if (isSeeking) seekDraftMs else positionMs
-                        val maxMs = durationMs.coerceAtLeast(1)
-                        Slider(
-                            value = shownMs.coerceIn(0, maxMs).toFloat(),
-                            onValueChange = { value ->
-                                isSeeking = true
-                                seekDraftMs = value.toInt()
-                            },
-                            onValueChangeFinished = {
-                                val target = seekDraftMs
-                                mediaPlayer?.let { runCatching { it.seekTo(target) } }
-                                positionMs = target
-                                isSeeking = false
-                            },
-                            valueRange = 0f..maxMs.toFloat(),
-                            enabled = isPrepared && durationMs > 0,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = formatDuration(shownMs / 1000.0),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                            Text(
-                                text = formatDuration(durationMs / 1000.0),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
+                    FilledTonalButton(
+                        onClick = {
+                            speed = nextPlaybackSpeed(speed)
+                            applySpeed()
+                        },
+                        enabled = isPrepared,
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier.semantics {
+                            contentDescription = "Playback speed ${formatPlaybackSpeed(speed)}"
+                        },
+                    ) {
+                        Text(formatPlaybackSpeed(speed))
                     }
                 }
             }
