@@ -29,6 +29,7 @@ import com.parthmule.transcriber.audio.AudioChunkExtractor
 import com.parthmule.transcriber.audio.LiveSegmenter
 import com.parthmule.transcriber.audio.PcmResampler
 import com.parthmule.transcriber.audio.WavWriter
+import com.parthmule.transcriber.audio.readMicrophone
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
@@ -133,6 +134,7 @@ class RecordingService : Service() {
     private val liveCompletedSegments = AtomicInteger(0)
     private var liveTempDir: File? = null
 
+    private var latestStartId: Int = 0
     private var wakeLock: PowerManager.WakeLock? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
@@ -150,6 +152,7 @@ class RecordingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_START -> startStandardRecording()
             ACTION_START_LIVE -> startLiveRecording()
@@ -162,6 +165,7 @@ class RecordingService : Service() {
     }
 
     override fun onDestroy() {
+        if (mediaRecorder != null) stopAndSaveRecording()
         // Not a discard: the cancelled capture job still saves what was recorded.
         liveCaptureRunning.set(false)
         liveUploadJob?.cancel()
@@ -291,8 +295,7 @@ class RecordingService : Service() {
             if (apiKey == null) {
                 RecordingServiceState.setError("Add an OpenRouter API key in Settings before starting live transcription.")
                 segDir.deleteRecursively()
-                resetLiveState()
-                stopForegroundAndSelf()
+                endLiveSession(id)
                 return@launch
             }
             liveModelId = modelId
@@ -305,8 +308,7 @@ class RecordingService : Service() {
             if (minBuf <= 0) {
                 RecordingServiceState.setError("Microphone does not support 16 kHz recording.")
                 segDir.deleteRecursively()
-                resetLiveState()
-                stopForegroundAndSelf()
+                endLiveSession(id)
                 return@launch
             }
 
@@ -322,14 +324,12 @@ class RecordingService : Service() {
             } catch (_: SecurityException) {
                 RecordingServiceState.setError("Microphone permission is required for live transcription.")
                 segDir.deleteRecursively()
-                resetLiveState()
-                stopForegroundAndSelf()
+                endLiveSession(id)
                 return@launch
             } catch (_: Exception) {
                 RecordingServiceState.setError("Could not initialize microphone.")
                 segDir.deleteRecursively()
-                resetLiveState()
-                stopForegroundAndSelf()
+                endLiveSession(id)
                 return@launch
             }
 
@@ -337,8 +337,7 @@ class RecordingService : Service() {
                 runCatching { audioRecord.release() }
                 RecordingServiceState.setError("Could not initialize microphone.")
                 segDir.deleteRecursively()
-                resetLiveState()
-                stopForegroundAndSelf()
+                endLiveSession(id)
                 return@launch
             }
 
@@ -454,6 +453,11 @@ class RecordingService : Service() {
                                     publishActiveStateAndNotification(updateNotif = false)
                                     break
                                 }
+                            } catch (_: Exception) {
+                                // A failed checkpoint, such as a full disk. The final save tries again.
+                                liveStatus = "Could not save progress — still recording"
+                                publishActiveStateAndNotification(updateNotif = false)
+                                break
                             }
                         }
                     } finally {
@@ -474,15 +478,11 @@ class RecordingService : Service() {
                 liveStatus = "Listening…"
                 publishActiveStateAndNotification(updateNotif = true)
 
-                while (isActive && liveCaptureRunning.get() && !liveDiscardRequested.get()) {
-                    val read = audioRecord.read(readBuffer, 0, readBuffer.size)
-                    if (read <= 0) {
-                        delay(20L)
-                        continue
-                    }
-                    if (isPaused) {
-                        continue
-                    }
+                val microphoneOk = readMicrophone(
+                    keepGoing = { isActive && liveCaptureRunning.get() && !liveDiscardRequested.get() },
+                    read = { audioRecord.read(readBuffer, 0, readBuffer.size) },
+                ) { read ->
+                    if (isPaused) return@readMicrophone
 
                     wavWriter.writeSamples(readBuffer, read)
                     val peak = LiveSegmenter.computePeakAmplitude(readBuffer, read)
@@ -500,6 +500,11 @@ class RecordingService : Service() {
 
                     publishActiveStateAndNotification(updateNotif = tickCount % 10 == 0)
                     tickCount += 1
+                }
+                if (!microphoneOk) {
+                    RecordingServiceState.setError(
+                        "The microphone stopped working. Anything recorded before that is saved.",
+                    )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -558,15 +563,7 @@ class RecordingService : Service() {
                 if (finished != null) RecordingServiceState.setFinished(finished)
                 releaseWakeLock()
                 abandonAudioFocus()
-                // Cleared by onDestroy. A new service may be recording by now, so leave its state alone.
-                if (recordingId == id) {
-                    resetLiveState()
-                    stopForegroundAndSelf()
-                } else {
-                    // The last update may have landed after onDestroy removed these.
-                    RecordingServiceState.clearActive(id)
-                    getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
-                }
+                endLiveSession(id)
             }
         }
     }
@@ -651,61 +648,39 @@ class RecordingService : Service() {
         abandonAudioFocus()
         RecordingServiceState.updateActive(null)
 
-        if (!stoppedCleanly || !file.isFile || file.length() == 0L) {
-            file.delete()
-            RecordingServiceState.setError("Recording was too short to save.")
-            stopForegroundAndSelf()
-            return
-        }
-
-        serviceScope.launch {
+        // Outlives this service, which Android may be destroying right now.
+        val appContext = applicationContext
+        saveScope.launch {
             try {
-                val durationSeconds = runCatching {
-                    AudioChunkExtractor(this@RecordingService).probeDurationSeconds(Uri.fromFile(file))
-                }.getOrElse {
-                    (finalElapsedMillis / 1000.0).coerceAtLeast(0.1)
+                val finished = saveStandardRecording(
+                    store = RoomTranscriptStore(TranscriptDatabase.getInstance(appContext).transcriptDao()),
+                    id = id,
+                    title = formatDefaultRecordingTitle(wallMillis),
+                    modelId = ApiKeyStore(
+                        prefs = SharedPreferencesKeyValueStore(appContext),
+                        cipher = AndroidKeystoreCipher(),
+                    ).selectedModelId(),
+                    audioFile = file,
+                    stoppedCleanly = stoppedCleanly,
+                    probeDurationSeconds = {
+                        runCatching {
+                            AudioChunkExtractor(appContext).probeDurationSeconds(Uri.fromFile(file))
+                        }.getOrElse {
+                            (finalElapsedMillis / 1000.0).coerceAtLeast(0.1)
+                        }
+                    },
+                )
+                if (finished != null) {
+                    RecordingServiceState.setFinished(finished)
+                } else {
+                    RecordingServiceState.setError("Recording was too short to save.")
                 }
-
-                val title = formatDefaultRecordingTitle(wallMillis)
-                val apiKeyStore = ApiKeyStore(
-                    prefs = SharedPreferencesKeyValueStore(this@RecordingService),
-                    cipher = AndroidKeystoreCipher(),
-                )
-                val modelId = apiKeyStore.selectedModelId()
-                val store = RoomTranscriptStore(
-                    TranscriptDatabase.getInstance(this@RecordingService).transcriptDao(),
-                )
-                val now = System.currentTimeMillis()
-                store.upsertTranscript(
-                    TranscriptEntity(
-                        id = id,
-                        title = title,
-                        cachedAudioPath = file.absolutePath,
-                        durationSeconds = durationSeconds,
-                        modelId = modelId,
-                        status = JobStatus.RECORDED.name,
-                        completedChunks = 0,
-                        totalChunks = 0,
-                        transcriptText = "",
-                        totalCost = null,
-                        errorMessage = null,
-                        createdAtMillis = now,
-                        updatedAtMillis = now,
-                    ),
-                )
-                RecordingServiceState.setFinished(
-                    FinishedRecording(
-                        jobId = id,
-                        title = title,
-                        audioPath = file.absolutePath,
-                        durationSeconds = durationSeconds,
-                        alreadyTranscribed = false,
-                    ),
-                )
             } catch (_: Exception) {
-                RecordingServiceState.setError("Could not save the recording.")
+                RecordingServiceState.setError(
+                    "Could not save the recording. Its audio is kept; restart the app to recover it.",
+                )
             } finally {
-                stopForegroundAndSelf()
+                stopIfIdle()
             }
         }
     }
@@ -717,6 +692,21 @@ class RecordingService : Service() {
         releaseWakeLock()
         abandonAudioFocus()
         stopForegroundAndSelf()
+    }
+
+    /** Runs on the main thread, where recordings start, so a new one never sees a half-reset state. */
+    private fun endLiveSession(id: String) {
+        saveScope.launch(Dispatchers.Main) {
+            // Cleared by onDestroy. A new service may be recording by now, so leave its state alone.
+            if (recordingId == id) {
+                resetLiveState()
+                stopForegroundAndSelf()
+            } else {
+                // The last update may have landed after onDestroy removed these.
+                RecordingServiceState.clearActive(id)
+                getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+            }
+        }
     }
 
     private fun resetLiveState() {
@@ -904,9 +894,17 @@ class RecordingService : Service() {
         }
     }
 
+    /** For background work that has ended. Checks on the main thread, where recordings start. */
+    private fun stopIfIdle() {
+        saveScope.launch(Dispatchers.Main) {
+            if (recordingId == null && !isLiveMode) stopForegroundAndSelf()
+        }
+    }
+
     private fun stopForegroundAndSelf() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // With the ID, a start that is still on its way keeps the service alive.
+        stopSelf(latestStartId)
     }
 
     companion object {
@@ -916,6 +914,8 @@ class RecordingService : Service() {
         const val ACTION_RESUME = "com.parthmule.transcriber.recording.RESUME"
         const val ACTION_STOP = "com.parthmule.transcriber.recording.STOP"
         const val ACTION_DISCARD = "com.parthmule.transcriber.recording.DISCARD"
+
+        private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         private const val CHANNEL_ID = "recording_progress"
         private const val NOTIFICATION_ID = 1002

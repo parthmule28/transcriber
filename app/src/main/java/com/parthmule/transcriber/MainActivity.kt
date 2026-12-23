@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.parthmule.transcriber.audio.AudioChunkExtractor
 import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
@@ -49,6 +50,7 @@ import com.parthmule.transcriber.service.RecordingService
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
+import com.parthmule.transcriber.service.recoverOrphanedRecordings
 import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
@@ -247,6 +249,22 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    withContext(Dispatchers.IO) {
+                        recoverOrphanedRecordings(
+                            store = transcriptStore,
+                            recordingsDir = File(filesDir, "recordings"),
+                            modelId = apiKeyStore.selectedModelId(),
+                            activeIds = {
+                                setOfNotNull(RecordingServiceState.activeRecording.value?.recordingId)
+                            },
+                            probeDurationSeconds = { file ->
+                                AudioChunkExtractor(this@MainActivity).probeDurationSeconds(Uri.fromFile(file))
+                            },
+                        )
                     }
                 }
 
