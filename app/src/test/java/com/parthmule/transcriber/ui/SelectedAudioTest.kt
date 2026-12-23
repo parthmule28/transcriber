@@ -1,6 +1,7 @@
 package com.parthmule.transcriber.ui
 
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -61,6 +62,45 @@ class SelectedAudioTest {
     fun launchWithoutAShare_offersNothing() {
         selected.onLaunch(null, isRestored = false, isFromRecents = false)
         assertNull(selected.uri.value)
+    }
+
+    @Test
+    fun startedImport_isNoLongerOffered() = runTest {
+        launchWithShare()
+        selected.importStarted("job-1", SHARED)
+        assertNull(selected.uri.value)
+        assertEquals("job-1", selected.importId.value)
+
+        selected.importEnded(isListed = { true })
+
+        assertNull(selected.uri.value)
+        assertNull(selected.importId.value)
+    }
+
+    @Test
+    fun importLostWithTheProcess_isOfferedAgainOnce() = runTest {
+        launchWithShare()
+        selected.importStarted("job-1", SHARED)
+        val restored = SelectedAudio(SavedStateHandle(savedState.keys().associateWith { savedState.get<Any?>(it) }))
+        restored.onLaunch(SHARED, isRestored = true, isFromRecents = false)
+        assertNull(restored.uri.value)
+
+        val asked = mutableListOf<String>()
+        restored.importEnded(isListed = { id -> asked += id; false })
+        assertEquals(listOf("job-1"), asked)
+        assertEquals(SHARED, restored.uri.value)
+
+        restored.select(null)
+        restored.importEnded(isListed = { false })
+        assertNull("dismissed for good", restored.uri.value)
+    }
+
+    @Test
+    fun failedImport_doesNotReplaceANewerSelection() = runTest {
+        selected.importStarted("job-1", SHARED)
+        selected.select("content://newer")
+        selected.importEnded(isListed = { false })
+        assertEquals("content://newer", selected.uri.value)
     }
 
     private companion object {

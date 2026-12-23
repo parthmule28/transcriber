@@ -56,7 +56,8 @@ internal suspend fun recoverOrphanedRecordings(
     }
 }
 
-private fun recordedEntity(
+/** Audio that is saved but not transcribed yet. */
+internal fun recordedEntity(
     id: String,
     title: String,
     modelId: String,

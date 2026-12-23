@@ -52,6 +52,9 @@ interface TranscriptDao {
     @Query("SELECT cachedAudioPath FROM transcripts WHERE id IN (:ids) AND cachedAudioPath IS NOT NULL")
     suspend fun getAudioPathsByIds(ids: List<String>): List<String>
 
+    @Query("SELECT cachedAudioPath FROM transcripts WHERE cachedAudioPath IS NOT NULL")
+    suspend fun getCachedAudioPaths(): List<String>
+
     @Upsert
     suspend fun upsertTranscript(entity: TranscriptEntity)
 

@@ -47,12 +47,17 @@ import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.network.OpenRouterClient
 import com.parthmule.transcriber.network.UpdateCheckResult
 import com.parthmule.transcriber.network.UpdateChecker
+import com.parthmule.transcriber.service.AudioImport
+import com.parthmule.transcriber.service.ImportResult
 import com.parthmule.transcriber.service.RecordingService
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
 import com.parthmule.transcriber.service.activeTranscriptIds
+import com.parthmule.transcriber.service.audioImporter
 import com.parthmule.transcriber.service.deleteInactiveTranscripts
+import com.parthmule.transcriber.service.importAudio
+import com.parthmule.transcriber.service.pruneOrphanedImports
 import com.parthmule.transcriber.service.recoverInterruptedJobs
 import com.parthmule.transcriber.service.recoverOrphanedRecordings
 import com.parthmule.transcriber.service.runRecovery
@@ -61,7 +66,6 @@ import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
 import com.parthmule.transcriber.storage.TranscriptSummary
-import com.parthmule.transcriber.storage.copyImportedAudio
 import com.parthmule.transcriber.ui.HomeScreen
 import com.parthmule.transcriber.ui.SelectedAudio
 import com.parthmule.transcriber.ui.SettingsScreen
@@ -75,6 +79,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,7 +157,6 @@ class MainActivity : ComponentActivity() {
                 var availableUpdate by remember {
                     mutableStateOf(apiKeyStore.availableUpdate(BuildConfig.VERSION_NAME))
                 }
-                var isStartingJob by remember { mutableStateOf(false) }
                 var statusError by remember { mutableStateOf<String?>(null) }
                 var homeSearchQuery by rememberSaveable { mutableStateOf("") }
                 var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -215,6 +219,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }.collectAsStateWithLifecycle(initialValue = emptyList())
                 val selectedAudioUri by selectedAudio.uri.collectAsStateWithLifecycle()
+                val activeImport by audioImporter.active.collectAsStateWithLifecycle()
+                val importProblem by audioImporter.problem.collectAsStateWithLifecycle()
                 val activeJob by TranscriptionServiceState.activeJob.collectAsStateWithLifecycle()
                 val activeRecordingId by remember {
                     RecordingServiceState.activeRecording
@@ -232,6 +238,28 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(importProblem) {
+                    val problem = importProblem ?: return@LaunchedEffect
+                    statusError = when (problem.result) {
+                        ImportResult.NOT_STARTED ->
+                            "The file was added, but transcription could not start. Open it and tap Transcribe now."
+                        ImportResult.NOT_SAVED ->
+                            "Could not save the audio file. Free up some storage, then try again."
+                        else ->
+                            "Could not copy the selected audio file. Check that it is still available and " +
+                                "that your phone has free storage."
+                    }
+                    audioImporter.consumeProblem()
+                }
+
+                val startedImportId by selectedAudio.importId.collectAsStateWithLifecycle()
+                LaunchedEffect(startedImportId) {
+                    if (startedImportId != null) {
+                        audioImporter.active.first { it == null }
+                        selectedAudio.importEnded(isListed = { id -> transcriptStore.getTranscript(id) != null })
+                    }
+                }
+
                 LaunchedEffect(Unit) {
                     val verifiedKey = withContext(Dispatchers.IO) {
                         apiKeyStore.hasKey()
@@ -242,6 +270,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     val recovered = withContext(Dispatchers.IO) {
                         runRecovery(
+                            { pruneOrphanedImports(transcriptStore, File(filesDir, "pending")) },
                             { recoverInterruptedJobs(transcriptStore) },
                             {
                                 recoverOrphanedRecordings(
@@ -477,7 +506,7 @@ class MainActivity : ComponentActivity() {
                         if (loaded != null) {
                             TranscriptDetailScreen(
                                 transcript = loaded,
-                                isJobRunning = activeJob != null,
+                                isJobRunning = activeJob != null || activeImport != null,
                                 isThisJobActive = activeJob?.jobId == loaded.id,
                                 draft = transcriptDraft,
                                 exportCache = exportCache,
@@ -560,7 +589,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     Screen.Home -> HomeScreen(
-                        sharedAudioUri = remember(selectedAudioUri) { selectedAudioUri?.let(Uri::parse) },
+                        sharedAudioUri = (activeImport?.sourceUri ?: selectedAudioUri)?.let(Uri::parse),
                         hasApiKey = hasApiKey,
                         zdrAcknowledged = zdrAcknowledged,
                         activeJob = activeJob,
@@ -569,7 +598,7 @@ class MainActivity : ComponentActivity() {
                         pendingDeleteIds = pendingDeleteIds,
                         snackbarHostState = homeSnackbarHostState,
                         searchQuery = homeSearchQuery,
-                        isStartingJob = isStartingJob,
+                        isStartingJob = activeImport != null,
                         updateAvailable = availableUpdate != null,
                         statusError = statusError,
                         onSearchQueryChange = { homeSearchQuery = it },
@@ -592,26 +621,26 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
-                            isStartingJob = true
                             statusError = null
-                            scope.launch {
-                                val copiedFile = withContext(Dispatchers.IO) {
-                                    copyAudioToPendingDir(uri)
-                                }
-                                isStartingJob = false
-                                if (copiedFile == null) {
-                                    statusError = "Could not read the selected audio file. Please try again."
-                                } else {
-                                    val jobId = copiedFile.nameWithoutExtension
-                                    selectedAudio.select(null)
-                                    TranscriptionService.start(
-                                        context = this@MainActivity,
-                                        jobId = jobId,
-                                        title = title,
-                                        audioFile = copiedFile,
-                                    )
-                                }
+                            val appContext = applicationContext
+                            val modelId = apiKeyStore.selectedModelId()
+                            val newImport = AudioImport(UUID.randomUUID().toString(), uri.toString(), title)
+                            val started = audioImporter.start(newImport) { import ->
+                                importAudio(
+                                    import = import,
+                                    store = transcriptStore,
+                                    pendingDir = File(appContext.filesDir, "pending"),
+                                    modelId = modelId,
+                                    openInput = { appContext.contentResolver.openInputStream(uri) },
+                                    probeDurationSeconds = { file ->
+                                        AudioChunkExtractor(appContext).probeDurationSeconds(Uri.fromFile(file))
+                                    },
+                                    startTranscription = { file ->
+                                        TranscriptionService.start(appContext, import.id, title, file)
+                                    },
+                                )
                             }
+                            if (started) selectedAudio.importStarted(newImport.id, newImport.sourceUri)
                         },
                         onCancelTranscription = {
                             TranscriptionService.cancel(this@MainActivity)
@@ -645,11 +674,6 @@ class MainActivity : ComponentActivity() {
             sharedAudioArrived.value = !transcriptDraft.isEditing
         }
     }
-
-    private fun copyAudioToPendingDir(uri: Uri): File? =
-        copyImportedAudio(File(filesDir, "pending/${UUID.randomUUID()}.audio")) {
-            contentResolver.openInputStream(uri)
-        }
 
     private fun extractSharedAudioUri(intent: Intent?): Uri? {
         if (intent?.action != Intent.ACTION_SEND) return null
