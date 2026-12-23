@@ -230,6 +230,178 @@ fun HomeScreen(
                 )
             }
 
+            val showPinnedArea = statusError != null ||
+                (sharedAudioUri != null && activeJob == null) ||
+                activeRecording != null ||
+                activeJob != null
+            if (showPinnedArea) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (statusError != null) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = colors.errorContainer),
+                        ) {
+                            Text(
+                                text = statusError,
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onErrorContainer,
+                            )
+                        }
+                    }
+
+                    if (sharedAudioUri != null && activeJob == null) {
+                        val resolvedTitle = displayName ?: sharedAudioUri.lastPathSegment ?: "Audio recording"
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = resolvedTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onSecondaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (isStartingJob) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        text = "Loading audio file…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSecondaryContainer,
+                                    )
+                                } else if (!readyToTranscribe) {
+                                    Text(
+                                        text = "Finish setup in Settings to transcribe this file.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSecondaryContainer,
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (readyToTranscribe) {
+                                        Button(
+                                            onClick = { onStartTranscription(sharedAudioUri, resolvedTitle) },
+                                            enabled = !isStartingJob,
+                                        ) {
+                                            Text(if (isStartingJob) "Starting…" else "Transcribe")
+                                        }
+                                    } else {
+                                        Button(onClick = onOpenSettings) {
+                                            Text("Open Settings")
+                                        }
+                                    }
+                                    TextButton(onClick = onClearSelectedAudio, enabled = !isStartingJob) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (activeRecording != null) {
+                        ActiveRecordingCard(
+                            recording = activeRecording,
+                            onPause = onPauseRecording,
+                            onResume = onResumeRecording,
+                            onStop = onStopRecording,
+                            onDiscard = {
+                                if (activeRecording.elapsedMillis > 5_000L) {
+                                    confirmDiscard = true
+                                } else {
+                                    onDiscardRecording()
+                                }
+                            },
+                        )
+                    }
+
+                    if (activeJob != null) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = colors.primaryContainer),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = activeJob.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = onCancelTranscription) {
+                                        Text("Cancel", color = colors.onPrimaryContainer)
+                                    }
+                                }
+
+                                if (activeJob.totalChunks > 0) {
+                                    val progress = (activeJob.completedChunks.toFloat() / activeJob.totalChunks.toFloat())
+                                        .coerceIn(0f, 1f)
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = activeJob.statusLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onPrimaryContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (activeJob.totalChunks > 0) {
+                                        Text(
+                                            text = "${activeJob.completedChunks} of ${activeJob.totalChunks}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onPrimaryContainer,
+                                        )
+                                    }
+                                }
+
+                                if (activeJob.liveTranscript.isNotBlank()) {
+                                    Text(
+                                        text = activeJob.liveTranscript,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onPrimaryContainer,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -267,173 +439,6 @@ fun HomeScreen(
                                 contentPadding = PaddingValues(0.dp),
                             ) {
                                 Text("Open Settings")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (statusError != null) {
-                item(key = "error") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.errorContainer),
-                    ) {
-                        Text(
-                            text = statusError,
-                            modifier = Modifier.padding(16.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onErrorContainer,
-                        )
-                    }
-                }
-            }
-
-            if (sharedAudioUri != null && activeJob == null) {
-                val resolvedTitle = displayName ?: sharedAudioUri.lastPathSegment ?: "Audio recording"
-                item(key = "selected") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = resolvedTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.onSecondaryContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (isStartingJob) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                Text(
-                                    text = "Loading audio file…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSecondaryContainer,
-                                )
-                            } else if (!readyToTranscribe) {
-                                Text(
-                                    text = "Finish setup in Settings to transcribe this file.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSecondaryContainer,
-                                )
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (readyToTranscribe) {
-                                    Button(
-                                        onClick = { onStartTranscription(sharedAudioUri, resolvedTitle) },
-                                        enabled = !isStartingJob,
-                                    ) {
-                                        Text(if (isStartingJob) "Starting…" else "Transcribe")
-                                    }
-                                } else {
-                                    Button(onClick = onOpenSettings) {
-                                        Text("Open Settings")
-                                    }
-                                }
-                                TextButton(onClick = onClearSelectedAudio, enabled = !isStartingJob) {
-                                    Text("Dismiss")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (activeRecording != null) {
-                item(key = "recording-${activeRecording.recordingId}") {
-                    ActiveRecordingCard(
-                        recording = activeRecording,
-                        onPause = onPauseRecording,
-                        onResume = onResumeRecording,
-                        onStop = onStopRecording,
-                        onDiscard = {
-                            if (activeRecording.elapsedMillis > 5_000L) {
-                                confirmDiscard = true
-                            } else {
-                                onDiscardRecording()
-                            }
-                        },
-                    )
-                }
-            }
-
-            if (activeJob != null) {
-                item(key = "active-${activeJob.jobId}") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = activeJob.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.onPrimaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = onCancelTranscription) {
-                                    Text("Cancel", color = colors.onPrimaryContainer)
-                                }
-                            }
-
-                            if (activeJob.totalChunks > 0) {
-                                val progress = (activeJob.completedChunks.toFloat() / activeJob.totalChunks.toFloat())
-                                    .coerceIn(0f, 1f)
-                                LinearProgressIndicator(
-                                    progress = { progress },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = activeJob.statusLine,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onPrimaryContainer,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (activeJob.totalChunks > 0) {
-                                    Text(
-                                        text = "${activeJob.completedChunks} of ${activeJob.totalChunks}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.onPrimaryContainer,
-                                    )
-                                }
-                            }
-
-                            if (activeJob.liveTranscript.isNotBlank()) {
-                                Text(
-                                    text = activeJob.liveTranscript,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onPrimaryContainer,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
                         }
                     }
