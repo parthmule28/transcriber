@@ -633,4 +633,17 @@ class TranscriptionCoordinatorTest {
             store.getSegments("job-1"),
         )
     }
+
+    @Test
+    fun chatMemory_survivesTranscribingAgain() = runTest {
+        val store = InMemoryTranscriptStore()
+        runTimedJob(store) { ChunkTranscriptionResult("One.", null, null) }
+        store.updateChatMemory("job-1", "They asked who.", 6L)
+        store.deleteChunks("job-1")
+
+        val again = runTimedJob(store) { ChunkTranscriptionResult("Different.", null, null) }
+
+        assertEquals("They asked who.", again.chatMemorySummary)
+        assertEquals(6L, again.chatMemoryUpToMessageId)
+    }
 }

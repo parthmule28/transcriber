@@ -109,6 +109,16 @@ interface TranscriptStore {
         upsertTranscript(existing.copy(speakerNamesJson = speakerNamesJson))
     }
     suspend fun saveChunk(jobId: String, chunkIndex: Int, text: String, cost: Double?)
+
+    fun observeChatMessages(jobId: String): Flow<List<TranscriptChatMessageEntity>>
+    suspend fun getChatMessages(jobId: String): List<TranscriptChatMessageEntity>
+
+    /** Adds all [messages] or none, in order. */
+    suspend fun insertChatMessages(messages: List<TranscriptChatMessageEntity>)
+    suspend fun updateChatMemory(jobId: String, summary: String?, upToMessageId: Long?)
+
+    /** Deletes the messages and the memory made from them. */
+    suspend fun clearChat(jobId: String)
 }
 
 class RoomTranscriptStore(
@@ -208,6 +218,20 @@ class RoomTranscriptStore(
 
     override suspend fun saveSpeakerNames(id: String, speakerNamesJson: String?) =
         dao.updateSpeakerNames(id, speakerNamesJson)
+
+    override fun observeChatMessages(jobId: String): Flow<List<TranscriptChatMessageEntity>> =
+        dao.observeChatMessages(jobId)
+
+    override suspend fun getChatMessages(jobId: String): List<TranscriptChatMessageEntity> =
+        dao.getChatMessages(jobId)
+
+    override suspend fun insertChatMessages(messages: List<TranscriptChatMessageEntity>) =
+        dao.insertChatMessages(messages)
+
+    override suspend fun updateChatMemory(jobId: String, summary: String?, upToMessageId: Long?) =
+        dao.updateChatMemory(jobId, summary, upToMessageId)
+
+    override suspend fun clearChat(jobId: String) = dao.clearChat(jobId)
 
     override suspend fun saveChunk(jobId: String, chunkIndex: Int, text: String, cost: Double?) {
         dao.upsertChunk(

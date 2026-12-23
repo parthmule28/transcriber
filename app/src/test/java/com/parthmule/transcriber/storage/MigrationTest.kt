@@ -49,7 +49,7 @@ class MigrationTest {
             "transcriptText" to "TEXT", "totalCost" to "REAL", "errorMessage" to "TEXT",
             "createdAtMillis" to "INTEGER", "updatedAtMillis" to "INTEGER",
         )
-        val added = (sqlOf(MIGRATION_1_2) + sqlOf(MIGRATION_2_3).filter { "ADD COLUMN" in it }).associate { sql ->
+        val added = (sqlOf(MIGRATION_1_2) + (sqlOf(MIGRATION_2_3) + sqlOf(MIGRATION_3_4)).filter { "ADD COLUMN" in it }).associate { sql ->
             sql.substringAfter("ADD COLUMN ").split(" ").let { (name, type) -> name to type }
         }
         val entity = TranscriptEntity::class.java.declaredFields
@@ -78,6 +78,7 @@ class MigrationTest {
             row.copy(
                 summaryText = null, actionItemsJson = null, suggestedTitle = null, summaryModelId = null,
                 summaryCost = null, translatedText = null, translatedLanguage = null, speakerNamesJson = null,
+                chatMemorySummary = null, chatMemoryUpToMessageId = null,
             ),
         )
     }
@@ -97,6 +98,25 @@ class MigrationTest {
                     "ON transcript_segments(jobId, segmentIndex)",
             ),
             sqlOf(MIGRATION_2_3),
+        )
+    }
+
+    @Test
+    fun migration3To4_addsChatMessagesAndMemory() {
+        assertEquals(3, MIGRATION_3_4.startVersion)
+        assertEquals(4, MIGRATION_3_4.endVersion)
+        assertEquals(
+            listOf(
+                "ALTER TABLE transcripts ADD COLUMN chatMemorySummary TEXT",
+                "ALTER TABLE transcripts ADD COLUMN chatMemoryUpToMessageId INTEGER",
+                "CREATE TABLE IF NOT EXISTS transcript_chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "jobId TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, cost REAL, " +
+                    "createdAtMillis INTEGER NOT NULL, " +
+                    "FOREIGN KEY(jobId) REFERENCES transcripts(id) ON UPDATE NO ACTION ON DELETE CASCADE)",
+                "CREATE INDEX IF NOT EXISTS index_transcript_chat_messages_jobId_createdAtMillis " +
+                    "ON transcript_chat_messages(jobId, createdAtMillis)",
+            ),
+            sqlOf(MIGRATION_3_4),
         )
     }
 }

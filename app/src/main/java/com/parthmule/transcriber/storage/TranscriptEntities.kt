@@ -39,6 +39,9 @@ data class TranscriptEntity(
     val translatedLanguage: String? = null,
     /** Names given to speaker labels, in the format of `SpeakerNames.encode`. */
     val speakerNamesJson: String? = null,
+    /** What the chat was about up to and including message [chatMemoryUpToMessageId]. */
+    val chatMemorySummary: String? = null,
+    val chatMemoryUpToMessageId: Long? = null,
 )
 
 /**
@@ -100,4 +103,26 @@ data class TranscriptSegmentEntity(
     val endSeconds: Double,
     val speakerId: String?,
     val text: String,
+)
+
+/** One question ([role] "user") or answer ("assistant") about a transcript. */
+@Entity(
+    tableName = "transcript_chat_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = TranscriptEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["jobId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("jobId", "createdAtMillis")],
+)
+data class TranscriptChatMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val jobId: String,
+    val role: String,
+    val content: String,
+    val cost: Double?,
+    val createdAtMillis: Long,
 )

@@ -35,9 +35,31 @@ internal val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
+internal val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN chatMemorySummary TEXT")
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN chatMemoryUpToMessageId INTEGER")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS transcript_chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "jobId TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, cost REAL, " +
+                "createdAtMillis INTEGER NOT NULL, " +
+                "FOREIGN KEY(jobId) REFERENCES transcripts(id) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_transcript_chat_messages_jobId_createdAtMillis " +
+                "ON transcript_chat_messages(jobId, createdAtMillis)",
+        )
+    }
+}
+
 @Database(
-    entities = [TranscriptEntity::class, TranscriptChunkEntity::class, TranscriptSegmentEntity::class],
-    version = 3,
+    entities = [
+        TranscriptEntity::class,
+        TranscriptChunkEntity::class,
+        TranscriptSegmentEntity::class,
+        TranscriptChatMessageEntity::class,
+    ],
+    version = 4,
     exportSchema = false,
 )
 abstract class TranscriptDatabase : RoomDatabase() {
@@ -53,7 +75,7 @@ abstract class TranscriptDatabase : RoomDatabase() {
                     context.applicationContext,
                     TranscriptDatabase::class.java,
                     "transcriber.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
             }
         }
     }
