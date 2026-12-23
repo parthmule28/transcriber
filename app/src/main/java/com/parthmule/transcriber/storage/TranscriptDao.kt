@@ -1,0 +1,30 @@
+package com.parthmule.transcriber.storage
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface TranscriptDao {
+    @Query("SELECT * FROM transcripts ORDER BY createdAtMillis DESC")
+    fun observeAll(): Flow<List<TranscriptEntity>>
+
+    @Query("SELECT * FROM transcripts WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<TranscriptEntity?>
+
+    @Query("SELECT * FROM transcripts WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): TranscriptEntity?
+
+    @Upsert
+    suspend fun upsertTranscript(entity: TranscriptEntity)
+
+    @Query("DELETE FROM transcripts WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("SELECT * FROM transcript_chunks WHERE jobId = :jobId ORDER BY chunkIndex ASC")
+    suspend fun getChunks(jobId: String): List<TranscriptChunkEntity>
+
+    @Upsert
+    suspend fun upsertChunk(chunk: TranscriptChunkEntity)
+}

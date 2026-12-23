@@ -1,24 +1,47 @@
 package com.parthmule.transcriber
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
 import com.parthmule.transcriber.network.OpenRouterClient
+import com.parthmule.transcriber.service.TranscriptionService
+import com.parthmule.transcriber.service.TranscriptionServiceState
+import com.parthmule.transcriber.storage.RoomTranscriptStore
+import com.parthmule.transcriber.storage.TranscriptDatabase
 import com.parthmule.transcriber.ui.HomeScreen
 import com.parthmule.transcriber.ui.SettingsScreen
+import com.parthmule.transcriber.ui.TranscriptDetailScreen
 import com.parthmule.transcriber.ui.theme.TranscriberTheme
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private sealed interface Screen {
+    data object Home : Screen
+    data object Settings : Screen
+    data class Detail(val jobId: String) : Screen
+}
 
 class MainActivity : ComponentActivity() {
     private val selectedAudioUri = mutableStateOf<Uri?>(null)
@@ -33,26 +56,136 @@ class MainActivity : ComponentActivity() {
             cipher = AndroidKeystoreCipher(),
         )
         val openRouterClient = OpenRouterClient()
+        val transcriptStore = RoomTranscriptStore(
+            TranscriptDatabase.getInstance(this).transcriptDao(),
+        )
 
         setContent {
             TranscriberTheme {
-                var showingSettings by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+                var currentScreen by remember { mutableStateOf<Screen>(Screen.Home) }
+                var hasApiKey by remember { mutableStateOf(apiKeyStore.hasKey()) }
+                var zdrAcknowledged by remember { mutableStateOf(apiKeyStore.isZdrAcknowledged()) }
+                var isStartingJob by remember { mutableStateOf(false) }
+                var statusError by remember { mutableStateOf<String?>(null) }
 
-                BackHandler(enabled = showingSettings) {
-                    showingSettings = false
+                val transcripts by transcriptStore.observeTranscripts()
+                    .collectAsState(initial = emptyList())
+                val activeJob by TranscriptionServiceState.activeJob.collectAsState()
+
+                val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { _ ->
+                    // Foreground service still runs even if notification permission is declined.
                 }
 
-                if (showingSettings) {
-                    SettingsScreen(
+                BackHandler(enabled = currentScreen != Screen.Home) {
+                    currentScreen = Screen.Home
+                }
+
+                when (val screen = currentScreen) {
+                    Screen.Settings -> SettingsScreen(
                         apiKeyStore = apiKeyStore,
                         apiClient = openRouterClient,
-                        onBack = { showingSettings = false },
+                        onBack = {
+                            hasApiKey = apiKeyStore.hasKey()
+                            zdrAcknowledged = apiKeyStore.isZdrAcknowledged()
+                            currentScreen = Screen.Home
+                        },
                     )
-                } else {
-                    HomeScreen(
+
+                    is Screen.Detail -> {
+                        val entity = transcripts.firstOrNull { it.id == screen.jobId }
+                        if (entity == null) {
+                            currentScreen = Screen.Home
+                        } else {
+                            TranscriptDetailScreen(
+                                transcript = entity,
+                                isJobRunning = activeJob != null,
+                                onBack = { currentScreen = Screen.Home },
+                                onRetry = { target ->
+                                    val cachedFile = target.cachedAudioPath?.let(::File)
+                                    if (cachedFile != null && cachedFile.isFile) {
+                                        TranscriptionService.start(
+                                            context = this@MainActivity,
+                                            jobId = target.id,
+                                            title = target.title,
+                                            audioFile = cachedFile,
+                                        )
+                                        currentScreen = Screen.Home
+                                    }
+                                },
+                                onDelete = { target ->
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            target.cachedAudioPath?.let { path ->
+                                                File(path).delete()
+                                            }
+                                            transcriptStore.deleteTranscript(target.id)
+                                        }
+                                        currentScreen = Screen.Home
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    Screen.Home -> HomeScreen(
                         sharedAudioUri = selectedAudioUri.value,
-                        onAudioSelected = { uri -> selectedAudioUri.value = uri },
-                        onOpenSettings = { showingSettings = true },
+                        hasApiKey = hasApiKey,
+                        zdrAcknowledged = zdrAcknowledged,
+                        activeJob = activeJob,
+                        transcripts = transcripts,
+                        isStartingJob = isStartingJob,
+                        statusError = statusError,
+                        onAudioSelected = { uri ->
+                            statusError = null
+                            selectedAudioUri.value = uri
+                        },
+                        onClearSelectedAudio = {
+                            statusError = null
+                            selectedAudioUri.value = null
+                        },
+                        onStartTranscription = { uri, title ->
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    this@MainActivity,
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            isStartingJob = true
+                            statusError = null
+                            scope.launch {
+                                val copiedFile = withContext(Dispatchers.IO) {
+                                    copyAudioToPendingDir(uri)
+                                }
+                                isStartingJob = false
+                                if (copiedFile == null) {
+                                    statusError = "Could not read the selected audio file. Please try again."
+                                } else {
+                                    val jobId = copiedFile.nameWithoutExtension
+                                    selectedAudioUri.value = null
+                                    TranscriptionService.start(
+                                        context = this@MainActivity,
+                                        jobId = jobId,
+                                        title = title,
+                                        audioFile = copiedFile,
+                                    )
+                                }
+                            }
+                        },
+                        onCancelTranscription = {
+                            TranscriptionService.cancel(this@MainActivity)
+                        },
+                        onOpenTranscript = { jobId ->
+                            currentScreen = Screen.Detail(jobId)
+                        },
+                        onOpenSettings = {
+                            statusError = null
+                            currentScreen = Screen.Settings
+                        },
                     )
                 }
             }
@@ -64,6 +197,26 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         extractSharedAudioUri(intent)?.let { uri ->
             selectedAudioUri.value = uri
+        }
+    }
+
+    private fun copyAudioToPendingDir(uri: Uri): File? {
+        return try {
+            val pendingDir = File(filesDir, "pending").apply { mkdirs() }
+            val jobId = UUID.randomUUID().toString()
+            val destination = File(pendingDir, "$jobId.audio")
+            val input = contentResolver.openInputStream(uri) ?: return null
+            input.use { src ->
+                destination.outputStream().use { dst ->
+                    src.copyTo(dst)
+                }
+            }
+            destination.takeIf { it.length() > 0L } ?: run {
+                destination.delete()
+                null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
