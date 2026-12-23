@@ -63,6 +63,10 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val readyToTranscribe = hasApiKey && zdrAcknowledged
+    val visibleTranscripts = remember(transcripts, activeJob?.jobId) {
+        val activeId = activeJob?.jobId
+        if (activeId == null) transcripts else transcripts.filterNot { it.id == activeId }
+    }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -203,7 +207,14 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium,
                             )
-                            if (!readyToTranscribe) {
+                            if (isStartingJob) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    text = "Loading audio file…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (!readyToTranscribe) {
                                 Text(
                                     text = "Finish setup in Settings (API key + ZDR) to transcribe.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -249,14 +260,20 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = activeJob.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Transcribing",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = activeJob.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 TextButton(onClick = onCancelTranscription) {
                                     Text("Cancel")
                                 }
@@ -273,11 +290,25 @@ fun HomeScreen(
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
 
-                            Text(
-                                text = activeJob.statusLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = activeJob.statusLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (activeJob.totalChunks > 0) {
+                                    Text(
+                                        text = "${activeJob.completedChunks}/${activeJob.totalChunks} done",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
 
                             if (activeJob.liveTranscript.isNotBlank()) {
                                 Text(
@@ -301,7 +332,7 @@ fun HomeScreen(
                 )
             }
 
-            if (transcripts.isEmpty()) {
+            if (visibleTranscripts.isEmpty() && activeJob == null) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -315,8 +346,22 @@ fun HomeScreen(
                         )
                     }
                 }
+            } else if (visibleTranscripts.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Text(
+                            text = "Your active transcript will appear here when finished.",
+                            modifier = Modifier.padding(20.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             } else {
-                items(transcripts, key = { it.id }) { item ->
+                items(visibleTranscripts, key = { it.id }) { item ->
                     TranscriptHistoryCard(
                         entity = item,
                         onClick = { onOpenTranscript(item.id) },
