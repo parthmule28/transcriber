@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -69,7 +70,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.parthmule.transcriber.service.ActiveJobState
-import com.parthmule.transcriber.service.ActiveRecordingState
+import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptSummary
 
@@ -80,7 +81,7 @@ fun HomeScreen(
     hasApiKey: Boolean,
     zdrAcknowledged: Boolean,
     activeJob: ActiveJobState?,
-    activeRecording: ActiveRecordingState?,
+    isRecording: Boolean,
     transcripts: List<TranscriptSummary>,
     searchQuery: String,
     isStartingJob: Boolean,
@@ -156,7 +157,7 @@ fun HomeScreen(
             LargeTopAppBar(
                 title = { Text("Transcriber") },
                 actions = {
-                    if (activeJob == null && activeRecording == null && !isStartingJob) {
+                    if (activeJob == null && !isRecording && !isStartingJob) {
                         TextButton(onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }) {
                             Icon(
                                 imageVector = Icons.Filled.Add,
@@ -195,7 +196,7 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            if (activeJob == null && activeRecording == null && !isStartingJob) {
+            if (activeJob == null && !isRecording && !isStartingJob) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ExtendedFloatingActionButton(
                         onClick = onStartRecording,
@@ -257,7 +258,7 @@ fun HomeScreen(
 
             val showPinnedArea = statusError != null ||
                 (sharedAudioUri != null && activeJob == null) ||
-                activeRecording != null ||
+                isRecording ||
                 activeJob != null
             if (showPinnedArea) {
                 Column(
@@ -337,14 +338,13 @@ fun HomeScreen(
                         }
                     }
 
-                    if (activeRecording != null) {
+                    if (isRecording) {
                         ActiveRecordingCard(
-                            recording = activeRecording,
                             onPause = onPauseRecording,
                             onResume = onResumeRecording,
                             onStop = onStopRecording,
-                            onDiscard = {
-                                if (activeRecording.elapsedMillis > 5_000L) {
+                            onDiscard = { elapsedMillis ->
+                                if (elapsedMillis > 5_000L) {
                                     confirmDiscard = true
                                 } else {
                                     onDiscardRecording()
@@ -486,7 +486,7 @@ fun HomeScreen(
                         )
                     }
                 }
-            } else if (visibleTranscripts.isEmpty() && activeJob == null && activeRecording == null) {
+            } else if (visibleTranscripts.isEmpty() && activeJob == null && !isRecording) {
                 item(key = "empty") {
                     Box(
                         modifier = Modifier
@@ -603,12 +603,13 @@ private fun TranscriptSummaryCard(
 
 @Composable
 private fun ActiveRecordingCard(
-    recording: ActiveRecordingState,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
-    onDiscard: () -> Unit,
+    onDiscard: (elapsedMillis: Long) -> Unit,
 ) {
+    val activeRecording by RecordingServiceState.activeRecording.collectAsStateWithLifecycle()
+    val recording = activeRecording ?: return
     val colors = MaterialTheme.colorScheme
     val transcriptScrollState = rememberScrollState()
     LaunchedEffect(recording.liveTranscript) {
@@ -725,7 +726,7 @@ private fun ActiveRecordingCard(
                 Spacer(modifier = Modifier.weight(1f))
                 TextButton(
                     enabled = !recording.isFinalizing,
-                    onClick = onDiscard,
+                    onClick = { onDiscard(recording.elapsedMillis) },
                 ) {
                     Text("Discard", color = colors.error)
                 }

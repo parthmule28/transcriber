@@ -23,13 +23,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -53,7 +53,9 @@ import com.parthmule.transcriber.ui.theme.TranscriberTheme
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -87,7 +89,29 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background,
                 ) {
                 val scope = rememberCoroutineScope()
-                var currentScreen by remember { mutableStateOf<Screen>(Screen.Home) }
+                var screenKind by rememberSaveable { mutableStateOf("home") }
+                var detailJobId by rememberSaveable { mutableStateOf<String?>(null) }
+                val currentScreen: Screen = when {
+                    screenKind == "settings" -> Screen.Settings
+                    screenKind == "detail" && detailJobId != null -> Screen.Detail(detailJobId!!)
+                    else -> Screen.Home
+                }
+                fun navigateTo(screen: Screen) {
+                    when (screen) {
+                        Screen.Home -> {
+                            screenKind = "home"
+                            detailJobId = null
+                        }
+                        Screen.Settings -> {
+                            screenKind = "settings"
+                            detailJobId = null
+                        }
+                        is Screen.Detail -> {
+                            screenKind = "detail"
+                            detailJobId = screen.jobId
+                        }
+                    }
+                }
                 var hasApiKey by remember { mutableStateOf(apiKeyStore.hasStoredKeyCiphertext()) }
                 var zdrAcknowledged by remember { mutableStateOf(apiKeyStore.isZdrAcknowledged()) }
                 var isStartingJob by remember { mutableStateOf(false) }
@@ -100,11 +124,15 @@ class MainActivity : ComponentActivity() {
                     } else {
                         transcriptStore.searchSummaries(homeSearchQuery)
                     }
-                }.collectAsState(initial = emptyList())
-                val activeJob by TranscriptionServiceState.activeJob.collectAsState()
-                val activeRecording by RecordingServiceState.activeRecording.collectAsState()
-                val lastFinishedRecording by RecordingServiceState.lastFinishedRecording.collectAsState()
-                val recordingError by RecordingServiceState.recordingError.collectAsState()
+                }.collectAsStateWithLifecycle(initialValue = emptyList())
+                val activeJob by TranscriptionServiceState.activeJob.collectAsStateWithLifecycle()
+                val isRecording by remember {
+                    RecordingServiceState.activeRecording
+                        .map { it != null }
+                        .distinctUntilChanged()
+                }.collectAsStateWithLifecycle(initialValue = false)
+                val lastFinishedRecording by RecordingServiceState.lastFinishedRecording.collectAsStateWithLifecycle()
+                val recordingError by RecordingServiceState.recordingError.collectAsStateWithLifecycle()
 
                 LaunchedEffect(recordingError) {
                     val err = recordingError
@@ -122,7 +150,9 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(Unit) {
-                    if (TranscriptionServiceState.activeJob.value == null) {
+                    if (TranscriptionServiceState.activeJob.value == null &&
+                        RecordingServiceState.activeRecording.value == null
+                    ) {
                         withContext(Dispatchers.IO) {
                             val existing = transcriptStore.observeSummaries().first()
                             for (summary in existing) {
@@ -252,7 +282,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         if (finishedRecording.alreadyTranscribed) {
-                                            currentScreen = Screen.Detail(finishedRecording.jobId)
+                                            navigateTo(Screen.Detail(finishedRecording.jobId))
                                         } else if (readyToTranscribe) {
                                             TranscriptionService.start(
                                                 context = this@MainActivity,
@@ -261,7 +291,7 @@ class MainActivity : ComponentActivity() {
                                                 audioFile = File(finishedRecording.audioPath),
                                             )
                                         } else {
-                                            currentScreen = Screen.Settings
+                                            navigateTo(Screen.Settings)
                                         }
                                     }
                                 },
@@ -306,7 +336,7 @@ class MainActivity : ComponentActivity() {
                     if (currentScreen == Screen.Settings) {
                         refreshSettingsState()
                     }
-                    currentScreen = Screen.Home
+                    navigateTo(Screen.Home)
                 }
 
                 when (val screen = currentScreen) {
@@ -315,7 +345,7 @@ class MainActivity : ComponentActivity() {
                         apiClient = openRouterClient,
                         onBack = {
                             refreshSettingsState()
-                            currentScreen = Screen.Home
+                            navigateTo(Screen.Home)
                         },
                         onSettingsChanged = {
                             refreshSettingsState()
@@ -323,14 +353,15 @@ class MainActivity : ComponentActivity() {
                     )
 
                     is Screen.Detail -> {
-                        val entity by transcriptStore.observeTranscript(screen.jobId)
-                            .collectAsState(initial = null)
+                        val entity by remember(screen.jobId) {
+                            transcriptStore.observeTranscript(screen.jobId)
+                        }.collectAsStateWithLifecycle(initialValue = null)
                         val loaded = entity
                         if (loaded != null) {
                             TranscriptDetailScreen(
                                 transcript = loaded,
                                 isJobRunning = activeJob != null,
-                                onBack = { currentScreen = Screen.Home },
+                                onBack = { navigateTo(Screen.Home) },
                                 onRename = { target, newTitle ->
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
@@ -340,7 +371,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onRetry = { target ->
                                     if (target.status == JobStatus.RECORDED.name && (!hasApiKey || !zdrAcknowledged)) {
-                                        currentScreen = Screen.Settings
+                                        navigateTo(Screen.Settings)
                                     } else {
                                         val cachedFile = target.cachedAudioPath?.let(::File)
                                         if (cachedFile != null && cachedFile.isFile) {
@@ -350,7 +381,7 @@ class MainActivity : ComponentActivity() {
                                                 title = target.title,
                                                 audioFile = cachedFile,
                                             )
-                                            currentScreen = Screen.Home
+                                            navigateTo(Screen.Home)
                                         }
                                     }
                                 },
@@ -362,7 +393,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                             transcriptStore.deleteTranscript(target.id)
                                         }
-                                        currentScreen = Screen.Home
+                                        navigateTo(Screen.Home)
                                     }
                                 },
                             )
@@ -374,7 +405,7 @@ class MainActivity : ComponentActivity() {
                         hasApiKey = hasApiKey,
                         zdrAcknowledged = zdrAcknowledged,
                         activeJob = activeJob,
-                        activeRecording = activeRecording,
+                        isRecording = isRecording,
                         transcripts = transcripts,
                         searchQuery = homeSearchQuery,
                         isStartingJob = isStartingJob,
@@ -428,11 +459,11 @@ class MainActivity : ComponentActivity() {
                         onStopRecording = { RecordingService.stop(this@MainActivity) },
                         onDiscardRecording = { RecordingService.discard(this@MainActivity) },
                         onOpenTranscript = { jobId ->
-                            currentScreen = Screen.Detail(jobId)
+                            navigateTo(Screen.Detail(jobId))
                         },
                         onOpenSettings = {
                             statusError = null
-                            currentScreen = Screen.Settings
+                            navigateTo(Screen.Settings)
                         },
                     )
                 }
