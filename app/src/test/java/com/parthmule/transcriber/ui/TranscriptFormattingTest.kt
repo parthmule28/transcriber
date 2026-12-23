@@ -179,4 +179,37 @@ class TranscriptFormattingTest {
         val titleMatches = store.searchSummaries("Sunday").first()
         assertEquals(listOf("Mom Sunday Call"), titleMatches.map { it.title })
     }
+
+    @Test
+    fun batchDeleteAndShare_removesSelectedAudioPathsAndFormatsNonBlankText() = runTest {
+        val store = InMemoryTranscriptStore()
+        val first = TranscriptEntity(
+            id = "a", title = "First Call", cachedAudioPath = "/tmp/a.m4a",
+            durationSeconds = 60.0, modelId = "openai/whisper-large-v3-turbo",
+            status = JobStatus.COMPLETED.name, completedChunks = 1, totalChunks = 1,
+            transcriptText = "Hello from call one.", totalCost = 0.001, errorMessage = null,
+            createdAtMillis = 1_000L, updatedAtMillis = 1_000L,
+        )
+        val second = first.copy(
+            id = "b", title = "Empty Note", cachedAudioPath = "/tmp/b.m4a",
+            status = JobStatus.RECORDED.name, transcriptText = "   ", createdAtMillis = 2_000L,
+        )
+        val third = first.copy(
+            id = "c", title = "Second Call", cachedAudioPath = null,
+            transcriptText = "Hello from call two.", createdAtMillis = 3_000L,
+        )
+        store.upsertTranscript(first)
+        store.upsertTranscript(second)
+        store.upsertTranscript(third)
+
+        val fetched = store.getTranscriptsByIds(listOf("a", "b", "c"))
+        assertEquals(
+            "Second Call\n\nHello from call two.\n\n---\n\nFirst Call\n\nHello from call one.",
+            formatBatchShareText(fetched),
+        )
+
+        val deletedPaths = store.deleteTranscripts(listOf("a", "b"))
+        assertEquals(listOf("/tmp/a.m4a", "/tmp/b.m4a"), deletedPaths)
+        assertEquals(listOf("c"), store.observeSummaries().first().map { it.id })
+    }
 }

@@ -3,11 +3,14 @@ package com.parthmule.transcriber.ui
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,12 +34,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
@@ -46,9 +53,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,12 +70,15 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,10 +96,14 @@ fun HomeScreen(
     activeJob: ActiveJobState?,
     isRecording: Boolean,
     transcripts: List<TranscriptSummary>,
+    pendingDeleteIds: Set<String>,
+    snackbarHostState: SnackbarHostState,
     searchQuery: String,
     isStartingJob: Boolean,
     statusError: String?,
     onSearchQueryChange: (String) -> Unit,
+    onDeleteSelected: (List<String>) -> Unit,
+    onShareSelected: (List<String>) -> Unit,
     onAudioSelected: (Uri) -> Unit,
     onClearSelectedAudio: () -> Unit,
     onStartTranscription: (Uri, String) -> Unit,
@@ -101,18 +118,27 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val readyToTranscribe = hasApiKey && zdrAcknowledged
 
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val visibleTranscripts = remember(transcripts, activeJob?.jobId) {
+    val visibleTranscripts = remember(transcripts, activeJob?.jobId, pendingDeleteIds) {
         val activeId = activeJob?.jobId
-        if (activeId == null) transcripts else transcripts.filterNot { it.id == activeId }
+        transcripts.filterNot { it.id == activeId || it.id in pendingDeleteIds }
     }
-    val canSearch = transcripts.isNotEmpty() || searchQuery.isNotBlank()
+    val visibleIdSet = remember(visibleTranscripts) { visibleTranscripts.map { it.id }.toSet() }
+    val activeSelectedIds = remember(selectedIds, visibleIdSet) { selectedIds.intersect(visibleIdSet) }
+    val isSelectionMode = activeSelectedIds.isNotEmpty()
+    val canSearch = visibleTranscripts.isNotEmpty() || searchQuery.isNotBlank()
     val filteredTranscripts = visibleTranscripts
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedIds = emptySet()
+    }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -153,53 +179,104 @@ fun HomeScreen(
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            LargeTopAppBar(
-                title = { Text("Transcriber") },
-                actions = {
-                    if (activeJob == null && !isRecording && !isStartingJob) {
-                        TextButton(onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Import")
+            if (isSelectionMode) {
+                val allSelected = activeSelectedIds.size == visibleTranscripts.size && visibleTranscripts.isNotEmpty()
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = colors.surfaceContainerHigh,
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = { selectedIds = emptySet() }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Exit selection")
                         }
-                    }
-                    if (canSearch) {
+                    },
+                    title = { Text("${activeSelectedIds.size} selected") },
+                    actions = {
+                        TextButton(
+                            onClick = {
+                                selectedIds = if (allSelected) emptySet() else visibleIdSet
+                            },
+                        ) {
+                            Text(if (allSelected) "Clear" else "Select all")
+                        }
                         IconButton(
                             onClick = {
-                                if (searchOpen) {
-                                    searchOpen = false
-                                    onSearchQueryChange("")
-                                } else {
-                                    searchOpen = true
-                                }
+                                val ids = activeSelectedIds.toList()
+                                selectedIds = emptySet()
+                                onShareSelected(ids)
+                            },
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = "Share selected")
+                        }
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val ids = activeSelectedIds.toList()
+                                selectedIds = emptySet()
+                                onDeleteSelected(ids)
                             },
                         ) {
                             Icon(
-                                imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
-                                contentDescription = if (searchOpen) "Close search" else "Search",
+                                Icons.Filled.Delete,
+                                contentDescription = "Delete selected",
+                                tint = colors.error,
                             )
                         }
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Filled.Settings,
-                            contentDescription = "Settings",
-                        )
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
+                    },
+                )
+            } else {
+                LargeTopAppBar(
+                    title = { Text("Transcriber") },
+                    actions = {
+                        if (activeJob == null && !isRecording && !isStartingJob) {
+                            TextButton(onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Import")
+                            }
+                        }
+                        if (canSearch) {
+                            IconButton(
+                                onClick = {
+                                    if (searchOpen) {
+                                        searchOpen = false
+                                        onSearchQueryChange("")
+                                    } else {
+                                        searchOpen = true
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                                    contentDescription = if (searchOpen) "Close search" else "Search",
+                                )
+                            }
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "Settings",
+                            )
+                        }
+                    },
+                    scrollBehavior = scrollBehavior,
+                )
+            }
         },
         floatingActionButton = {
-            if (activeJob == null && !isRecording && !isStartingJob) {
+            if (!isSelectionMode && activeJob == null && !isRecording && !isStartingJob) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ExtendedFloatingActionButton(
-                        onClick = onStartRecording,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onStartRecording()
+                        },
                         containerColor = colors.secondaryContainer,
                         contentColor = colors.onSecondaryContainer,
                         icon = {
@@ -213,6 +290,7 @@ fun HomeScreen(
                     )
                     ExtendedFloatingActionButton(
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             if (readyToTranscribe) onStartLiveRecording() else onOpenSettings()
                         },
                         containerColor = colors.errorContainer,
@@ -233,7 +311,8 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .imePadding(),
         ) {
             AnimatedVisibility(visible = searchOpen) {
                 OutlinedTextField(
@@ -508,9 +587,22 @@ fun HomeScreen(
                     key = { it.id },
                     contentType = { "summary" },
                 ) { item ->
+                    val isSelected = item.id in activeSelectedIds
                     TranscriptSummaryCard(
                         item = item,
-                        onClick = { onOpenTranscript(item.id) },
+                        isSelectionMode = isSelectionMode,
+                        isSelected = isSelected,
+                        onClick = {
+                            if (isSelectionMode) {
+                                selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                            } else {
+                                onOpenTranscript(item.id)
+                            }
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                        },
                     )
                 }
             }
@@ -521,81 +613,108 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TranscriptSummaryCard(
     item: TranscriptSummary,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
+    val shape = RoundedCornerShape(20.dp)
+    Surface(
+        shape = shape,
+        color = if (isSelected) colors.secondaryContainer else colors.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            modifier = Modifier.padding(
+                start = if (isSelectionMode) 8.dp else 18.dp,
+                end = 18.dp,
+                top = 14.dp,
+                bottom = 14.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onClick() },
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                val meta = buildString {
-                    append(formatRelativeDate(item.updatedAtMillis))
-                    if (item.durationSeconds > 0.0) {
-                        append(" · ")
-                        append(formatDuration(item.durationSeconds))
-                    }
-                    item.totalCost?.let {
-                        append(" · ")
-                        append(formatCost(it))
-                    }
-                }
                 Text(
-                    text = meta,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (isSelected) colors.onSecondaryContainer else colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
 
-                if (item.status != JobStatus.COMPLETED.name) {
-                    val (label, color) = when (item.status) {
-                        JobStatus.RECORDED.name ->
-                            "Saved · Ready to transcribe" to colors.primary
-                        JobStatus.RUNNING.name ->
-                            "Running (${item.completedChunks}/${item.totalChunks})" to colors.primary
-                        JobStatus.PARTIAL.name ->
-                            "Partial (${item.completedChunks}/${item.totalChunks})" to colors.error
-                        JobStatus.CANCELLED.name ->
-                            "Cancelled" to colors.onSurfaceVariant
-                        else ->
-                            "Failed" to colors.error
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val meta = buildString {
+                        append(formatRelativeDate(item.updatedAtMillis))
+                        if (item.durationSeconds > 0.0) {
+                            append(" · ")
+                            append(formatDuration(item.durationSeconds))
+                        }
+                        item.totalCost?.let {
+                            append(" · ")
+                            append(formatCost(it))
+                        }
                     }
                     Text(
-                        text = "· $label",
+                        text = meta,
                         style = MaterialTheme.typography.bodySmall,
-                        color = color,
+                        color = colors.onSurfaceVariant,
+                    )
+
+                    if (item.status != JobStatus.COMPLETED.name) {
+                        val (label, color) = when (item.status) {
+                            JobStatus.RECORDED.name ->
+                                "Saved · Ready to transcribe" to colors.primary
+                            JobStatus.RUNNING.name ->
+                                "Running (${item.completedChunks}/${item.totalChunks})" to colors.primary
+                            JobStatus.PARTIAL.name ->
+                                "Partial (${item.completedChunks}/${item.totalChunks})" to colors.error
+                            JobStatus.CANCELLED.name ->
+                                "Cancelled" to colors.onSurfaceVariant
+                            else ->
+                                "Failed" to colors.error
+                        }
+                        Text(
+                            text = "· $label",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = color,
+                        )
+                    }
+                }
+
+                if (item.previewText.isNotBlank()) {
+                    Text(
+                        text = item.previewText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-            }
-
-            if (item.previewText.isNotBlank()) {
-                Text(
-                    text = item.previewText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
             }
         }
     }

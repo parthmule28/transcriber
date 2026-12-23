@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,11 +51,13 @@ import com.parthmule.transcriber.storage.TranscriptSummary
 import com.parthmule.transcriber.ui.HomeScreen
 import com.parthmule.transcriber.ui.SettingsScreen
 import com.parthmule.transcriber.ui.TranscriptDetailScreen
+import com.parthmule.transcriber.ui.formatBatchShareText
 import com.parthmule.transcriber.ui.formatDuration
 import com.parthmule.transcriber.ui.theme.TranscriberTheme
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -117,6 +122,55 @@ class MainActivity : ComponentActivity() {
                 var isStartingJob by remember { mutableStateOf(false) }
                 var statusError by remember { mutableStateOf<String?>(null) }
                 var homeSearchQuery by rememberSaveable { mutableStateOf("") }
+                var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+                val homeSnackbarHostState = remember { SnackbarHostState() }
+
+                fun deleteWithUndo(ids: List<String>) {
+                    if (ids.isEmpty()) return
+                    val idSet = ids.toSet()
+                    pendingDeleteIds = pendingDeleteIds + idSet
+                    scope.launch {
+                        val label = if (ids.size == 1) {
+                            "Deleted 1 recording"
+                        } else {
+                            "Deleted ${ids.size} recordings"
+                        }
+                        val result = homeSnackbarHostState.showSnackbar(
+                            message = label,
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            pendingDeleteIds = pendingDeleteIds - idSet
+                        } else {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                val paths = transcriptStore.deleteTranscripts(ids)
+                                paths.forEach { File(it).delete() }
+                            }
+                            pendingDeleteIds = pendingDeleteIds - idSet
+                        }
+                    }
+                }
+
+                fun shareMultipleTranscripts(ids: List<String>) {
+                    if (ids.isEmpty()) return
+                    scope.launch {
+                        val combined = withContext(Dispatchers.IO) {
+                            val items = transcriptStore.getTranscriptsByIds(ids)
+                            formatBatchShareText(items)
+                        }
+                        if (combined.isBlank()) {
+                            homeSnackbarHostState.showSnackbar("Selected recordings have no transcript text yet.")
+                        } else {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Transcriber export (${ids.size})")
+                                putExtra(Intent.EXTRA_TEXT, combined)
+                            }
+                            startActivity(Intent.createChooser(sendIntent, "Share transcripts"))
+                        }
+                    }
+                }
 
                 val transcripts: List<TranscriptSummary> by remember(homeSearchQuery) {
                     if (homeSearchQuery.isBlank()) {
@@ -407,10 +461,14 @@ class MainActivity : ComponentActivity() {
                         activeJob = activeJob,
                         isRecording = isRecording,
                         transcripts = transcripts,
+                        pendingDeleteIds = pendingDeleteIds,
+                        snackbarHostState = homeSnackbarHostState,
                         searchQuery = homeSearchQuery,
                         isStartingJob = isStartingJob,
                         statusError = statusError,
                         onSearchQueryChange = { homeSearchQuery = it },
+                        onDeleteSelected = { ids -> deleteWithUndo(ids) },
+                        onShareSelected = { ids -> shareMultipleTranscripts(ids) },
                         onAudioSelected = { uri ->
                             statusError = null
                             selectedAudioUri.value = uri
