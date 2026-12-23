@@ -1,0 +1,119 @@
+package com.parthmule.transcriber.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class InMemoryKeyValueStore : KeyValueStore {
+    val strings = mutableMapOf<String, String>()
+    val booleans = mutableMapOf<String, Boolean>()
+
+    override fun getString(key: String): String? = strings[key]
+
+    override fun putString(key: String, value: String?) {
+        if (value == null) strings.remove(key) else strings[key] = value
+    }
+
+    override fun getBoolean(key: String, default: Boolean): Boolean = booleans[key] ?: default
+
+    override fun putBoolean(key: String, value: Boolean) {
+        booleans[key] = value
+    }
+}
+
+private class ReversingFakeCipher : SecretCipher {
+    override fun encrypt(plaintext: String): String = "enc:${plaintext.reversed()}"
+
+    override fun decrypt(ciphertext: String): String {
+        if (!ciphertext.startsWith("enc:")) throw IllegalStateException("corrupted")
+        return ciphertext.removePrefix("enc:").reversed()
+    }
+}
+
+class ApiKeyStoreTest {
+
+    @Test
+    fun saveAndLoadKey_roundTripsTrimmedWithoutStoringPlaintext() {
+        val prefs = InMemoryKeyValueStore()
+        val store = ApiKeyStore(prefs, ReversingFakeCipher())
+        val secret = "sk-or-v1-test-secret"
+
+        store.saveKey("  $secret  ")
+
+        val storedRaw = prefs.strings[ApiKeyStore.KEY_API_CIPHERTEXT]
+        assertNotEquals(secret, storedRaw)
+        assertFalse(storedRaw!!.contains(secret))
+        assertEquals(secret, store.loadKey())
+        assertTrue(store.hasKey())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun saveKey_rejectsBlankKey() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.saveKey("   ")
+    }
+
+    @Test
+    fun replacingKey_resetsZdrAcknowledgement() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.saveKey("sk-or-v1-first")
+        store.setZdrAcknowledged(true)
+        assertTrue(store.isZdrAcknowledged())
+
+        store.saveKey("sk-or-v1-second")
+
+        assertFalse(store.isZdrAcknowledged())
+    }
+
+    @Test
+    fun savingIdenticalKey_preservesZdrAcknowledgement() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.saveKey("sk-or-v1-same")
+        store.setZdrAcknowledged(true)
+
+        store.saveKey("sk-or-v1-same")
+
+        assertTrue(store.isZdrAcknowledged())
+    }
+
+    @Test
+    fun forgetKey_clearsCredentialAndResetsZdrAcknowledgement() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.saveKey("sk-or-v1-secret")
+        store.setZdrAcknowledged(true)
+
+        store.forgetKey()
+
+        assertNull(store.loadKey())
+        assertFalse(store.hasKey())
+        assertFalse(store.isZdrAcknowledged())
+    }
+
+    @Test
+    fun corruptedCiphertext_returnsNullSafely() {
+        val prefs = InMemoryKeyValueStore()
+        prefs.putString(ApiKeyStore.KEY_API_CIPHERTEXT, "not-valid-ciphertext")
+        val store = ApiKeyStore(prefs, ReversingFakeCipher())
+
+        assertNull(store.loadKey())
+        assertFalse(store.hasKey())
+    }
+
+    @Test
+    fun selectedModel_defaultsToTurboAndPersistsChoice() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        assertEquals(CuratedSttModels.DEFAULT_MODEL_ID, store.selectedModelId())
+
+        store.setSelectedModelId("nvidia/nemotron-3.5-transcribe")
+        assertEquals("nvidia/nemotron-3.5-transcribe", store.selectedModelId())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun selectedModel_rejectsUnknownModel() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.setSelectedModelId("unknown/model")
+    }
+}
