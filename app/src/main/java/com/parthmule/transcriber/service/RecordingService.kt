@@ -187,7 +187,7 @@ class RecordingService : Service() {
             this,
             NOTIFICATION_ID,
             initialNotification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            microphoneServiceType(),
         )
 
         if (!hasEnoughStorage()) {
@@ -248,7 +248,7 @@ class RecordingService : Service() {
             this,
             NOTIFICATION_ID,
             initialNotification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            microphoneServiceType(),
         )
 
         if (!hasEnoughStorage()) {
@@ -884,15 +884,20 @@ class RecordingService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Audio recording",
-                NotificationManager.IMPORTANCE_LOW,
-            )
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Audio recording",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
+
+    private fun microphoneServiceType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            0
+        }
 
     /** For background work that has ended. Checks on the main thread, where recordings start. */
     private fun stopIfIdle() {
