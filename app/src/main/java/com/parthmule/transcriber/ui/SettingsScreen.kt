@@ -61,6 +61,7 @@ fun SettingsScreen(
     apiKeyStore: ApiKeyStore,
     apiClient: TranscriptionApi,
     onBack: () -> Unit,
+    onSettingsChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -152,6 +153,7 @@ fun SettingsScreen(
                                 showKey = false
                                 hasSavedKey = true
                                 zdrAcknowledged = apiKeyStore.isZdrAcknowledged()
+                                onSettingsChanged()
                                 statusMessage = "API key saved securely in Android Keystore."
                             },
                         ) {
@@ -164,6 +166,7 @@ fun SettingsScreen(
                                 keyInput = ""
                                 hasSavedKey = false
                                 zdrAcknowledged = false
+                                onSettingsChanged()
                                 statusMessage = "Saved API key removed."
                             },
                             enabled = hasSavedKey,
@@ -258,6 +261,7 @@ fun SettingsScreen(
                         onCheckedChange = { checked ->
                             zdrAcknowledged = checked
                             apiKeyStore.setZdrAcknowledged(checked)
+                            onSettingsChanged()
                         },
                     )
                 }
