@@ -17,13 +17,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -43,10 +46,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +91,7 @@ fun HomeScreen(
     onStartTranscription: (Uri, String) -> Unit,
     onCancelTranscription: () -> Unit,
     onStartRecording: () -> Unit,
+    onStartLiveRecording: () -> Unit,
     onPauseRecording: () -> Unit,
     onResumeRecording: () -> Unit,
     onStopRecording: () -> Unit,
@@ -150,6 +156,17 @@ fun HomeScreen(
             LargeTopAppBar(
                 title = { Text("Transcriber") },
                 actions = {
+                    if (activeJob == null && activeRecording == null && !isStartingJob) {
+                        TextButton(onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Import")
+                        }
+                    }
                     if (canSearch) {
                         IconButton(
                             onClick = {
@@ -181,14 +198,22 @@ fun HomeScreen(
             if (activeJob == null && activeRecording == null && !isStartingJob) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ExtendedFloatingActionButton(
-                        onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                        onClick = onStartRecording,
                         containerColor = colors.secondaryContainer,
                         contentColor = colors.onSecondaryContainer,
-                        icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                        text = { Text("Import") },
+                        icon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(colors.onSecondaryContainer, CircleShape),
+                            )
+                        },
+                        text = { Text("Record") },
                     )
                     ExtendedFloatingActionButton(
-                        onClick = onStartRecording,
+                        onClick = {
+                            if (readyToTranscribe) onStartLiveRecording() else onOpenSettings()
+                        },
                         containerColor = colors.errorContainer,
                         contentColor = colors.onErrorContainer,
                         icon = {
@@ -198,7 +223,7 @@ fun HomeScreen(
                                     .background(colors.error, CircleShape),
                             )
                         },
-                        text = { Text("Record") },
+                        text = { Text("Live") },
                     )
                 }
             }
@@ -585,6 +610,25 @@ private fun ActiveRecordingCard(
     onDiscard: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val transcriptScrollState = rememberScrollState()
+    LaunchedEffect(recording.liveTranscript) {
+        if (recording.liveTranscript.isNotBlank()) {
+            transcriptScrollState.animateScrollTo(transcriptScrollState.maxValue)
+        }
+    }
+
+    val badgeLabel = when {
+        recording.isFinalizing -> "Finalizing…"
+        recording.isPaused -> "Paused"
+        recording.isLive -> "Live"
+        else -> "Recording"
+    }
+    val indicatorColor = when {
+        recording.isFinalizing -> colors.primary
+        recording.isPaused -> colors.outline
+        else -> colors.error
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -592,7 +636,7 @@ private fun ActiveRecordingCard(
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -606,15 +650,12 @@ private fun ActiveRecordingCard(
                     Box(
                         modifier = Modifier
                             .size(10.dp)
-                            .background(
-                                if (recording.isPaused) colors.outline else colors.error,
-                                CircleShape,
-                            ),
+                            .background(indicatorColor, CircleShape),
                     )
                     Text(
-                        text = if (recording.isPaused) "Paused" else "Recording",
+                        text = badgeLabel,
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (recording.isPaused) colors.onSurfaceVariant else colors.error,
+                        color = if (recording.isPaused) colors.onSurfaceVariant else indicatorColor,
                     )
                 }
                 Text(
@@ -624,9 +665,14 @@ private fun ActiveRecordingCard(
                 )
             }
 
-            if (!recording.statusNote.isNullOrBlank()) {
+            if (recording.isFinalizing) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            val subStatus = recording.statusNote ?: if (recording.isLive) recording.liveStatus else null
+            if (!subStatus.isNullOrBlank()) {
                 Text(
-                    text = recording.statusNote,
+                    text = subStatus,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -637,8 +683,27 @@ private fun ActiveRecordingCard(
                 barColor = if (recording.isPaused) colors.outline else colors.error,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp),
+                    .height(48.dp),
             )
+
+            if (recording.isLive && recording.liveTranscript.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = recording.liveTranscript,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .verticalScroll(transcriptScrollState)
+                            .padding(12.dp),
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -646,15 +711,22 @@ private fun ActiveRecordingCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalButton(
+                    enabled = !recording.isFinalizing,
                     onClick = if (recording.isPaused) onResume else onPause,
                 ) {
                     Text(if (recording.isPaused) "Resume" else "Pause")
                 }
-                Button(onClick = onStop) {
-                    Text("Stop & Save")
+                Button(
+                    enabled = !recording.isFinalizing,
+                    onClick = onStop,
+                ) {
+                    Text(if (recording.isFinalizing) "Saving…" else "Stop & Save")
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                TextButton(onClick = onDiscard) {
+                TextButton(
+                    enabled = !recording.isFinalizing,
+                    onClick = onDiscard,
+                ) {
                     Text("Discard", color = colors.error)
                 }
             }

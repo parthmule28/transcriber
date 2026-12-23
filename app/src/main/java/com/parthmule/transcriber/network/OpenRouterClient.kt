@@ -117,6 +117,7 @@ class OpenRouterClient(
             )
             .addFormDataPart("model", model)
             .addFormDataPart("provider", ZDR_PROVIDER_PREFERENCES)
+            .addFormDataPart("temperature", "0")
             .apply {
                 if (!language.isNullOrBlank()) {
                     addFormDataPart("language", language)

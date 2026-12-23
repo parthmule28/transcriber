@@ -152,9 +152,13 @@ class MainActivity : ComponentActivity() {
                     // Foreground service still runs even if notification permission is declined.
                 }
 
+                var pendingLiveRecord by remember { mutableStateOf(false) }
+
                 val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),
                 ) { granted ->
+                    val startLive = pendingLiveRecord
+                    pendingLiveRecord = false
                     if (granted) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(
@@ -164,13 +168,17 @@ class MainActivity : ComponentActivity() {
                         ) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
-                        RecordingService.start(this@MainActivity)
+                        if (startLive) {
+                            RecordingService.startLive(this@MainActivity)
+                        } else {
+                            RecordingService.start(this@MainActivity)
+                        }
                     } else {
                         statusError = "Microphone permission is required to record audio."
                     }
                 }
 
-                fun startRecordingWithPermission() {
+                fun startRecordingWithPermission(live: Boolean) {
                     statusError = null
                     val granted = ContextCompat.checkSelfPermission(
                         this@MainActivity,
@@ -185,8 +193,13 @@ class MainActivity : ComponentActivity() {
                         ) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
-                        RecordingService.start(this@MainActivity)
+                        if (live) {
+                            RecordingService.startLive(this@MainActivity)
+                        } else {
+                            RecordingService.start(this@MainActivity)
+                        }
                     } else {
+                        pendingLiveRecord = live
                         recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
@@ -203,7 +216,15 @@ class MainActivity : ComponentActivity() {
                         onDismissRequest = {
                             RecordingServiceState.consumeFinishedRecording()
                         },
-                        title = { Text("Recording saved") },
+                        title = {
+                            Text(
+                                if (finishedRecording.alreadyTranscribed) {
+                                    "Live transcript saved"
+                                } else {
+                                    "Recording saved"
+                                },
+                            )
+                        },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
@@ -230,7 +251,9 @@ class MainActivity : ComponentActivity() {
                                                 transcriptStore.renameTranscript(finishedRecording.jobId, trimmedTitle)
                                             }
                                         }
-                                        if (readyToTranscribe) {
+                                        if (finishedRecording.alreadyTranscribed) {
+                                            currentScreen = Screen.Detail(finishedRecording.jobId)
+                                        } else if (readyToTranscribe) {
                                             TranscriptionService.start(
                                                 context = this@MainActivity,
                                                 jobId = finishedRecording.jobId,
@@ -243,7 +266,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                             ) {
-                                Text(if (readyToTranscribe) "Transcribe now" else "Open Settings")
+                                Text(
+                                    when {
+                                        finishedRecording.alreadyTranscribed -> "View transcript"
+                                        readyToTranscribe -> "Transcribe now"
+                                        else -> "Open Settings"
+                                    },
+                                )
                             }
                         },
                         dismissButton = {
@@ -259,7 +288,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                             ) {
-                                Text("Save for later")
+                                Text(if (finishedRecording.alreadyTranscribed) "Done" else "Save for later")
                             }
                         },
                     )
@@ -392,7 +421,8 @@ class MainActivity : ComponentActivity() {
                         onCancelTranscription = {
                             TranscriptionService.cancel(this@MainActivity)
                         },
-                        onStartRecording = { startRecordingWithPermission() },
+                        onStartRecording = { startRecordingWithPermission(live = false) },
+                        onStartLiveRecording = { startRecordingWithPermission(live = true) },
                         onPauseRecording = { RecordingService.pause(this@MainActivity) },
                         onResumeRecording = { RecordingService.resume(this@MainActivity) },
                         onStopRecording = { RecordingService.stop(this@MainActivity) },
