@@ -3,6 +3,8 @@ package com.parthmule.transcriber.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.database.SQLException
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -94,6 +96,7 @@ private data class ReaderSearchState(
 fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
+    isThisJobActive: Boolean,
     draft: TranscriptDraft,
     exportCache: ExportCache,
     loadChunks: suspend () -> Map<Int, String>,
@@ -109,6 +112,7 @@ fun TranscriptDetailScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val playbackMemory = rememberSaveable(transcript.id, saver = PlaybackMemory.Saver) { PlaybackMemory() }
 
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRetranscribe by remember { mutableStateOf(false) }
@@ -254,9 +258,18 @@ fun TranscriptDetailScreen(
             savedText = transcript.transcriptText,
             fontSizeSp = fontSizeSp,
             onSave = {
-                scope.launch {
-                    onSaveText(draft.text.trim())
-                    draft.clear()
+                val text = draft.beginSave()
+                if (text != null) {
+                    scope.launch {
+                        try {
+                            onSaveText(text)
+                            draft.clear()
+                        } catch (_: SQLException) {
+                            Toast.makeText(context, "Could not save. Your edits are still here.", Toast.LENGTH_LONG).show()
+                        } finally {
+                            draft.endSave()
+                        }
+                    }
                 }
             },
             onClose = draft::clear,
@@ -402,8 +415,16 @@ fun TranscriptDetailScreen(
                 actions = {
                     if (transcript.transcriptText.isNotBlank()) {
                         IconButton(
-                            onClick = { draft.start(transcript.id, transcript.transcriptText) },
-                            enabled = transcript.status != JobStatus.RUNNING.name,
+                            onClick = {
+                                // LazyColumn item 0 is the metadata header.
+                                val cursor = paragraphOffset(
+                                    transcript.transcriptText,
+                                    paragraphs,
+                                    listState.firstVisibleItemIndex - 1,
+                                )
+                                draft.start(transcript.id, transcript.transcriptText, cursor)
+                            },
+                            enabled = transcript.status != JobStatus.RUNNING.name && !isThisJobActive,
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Edit,
@@ -579,7 +600,7 @@ fun TranscriptDetailScreen(
                         }
 
                         if (cachedAudioFile != null) {
-                            AudioPlayerCard(audioFile = cachedAudioFile)
+                            AudioPlayerCard(audioFile = cachedAudioFile, memory = playbackMemory)
                         }
 
                         if (canRetry) {

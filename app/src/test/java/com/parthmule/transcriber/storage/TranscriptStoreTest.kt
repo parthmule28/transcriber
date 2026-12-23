@@ -84,4 +84,15 @@ class TranscriptStoreTest {
         store.updateTranscriptText("gone", "text", updatedAtMillis = 5000L)
         assertNull(store.getTranscript("gone"))
     }
+
+    @Test
+    fun updateTranscriptText_refusesToBlankATranscript() = runTest {
+        val store = InMemoryTranscriptStore()
+        store.upsertTranscript(entity("job-1", createdAt = 1000L, text = "Keep me"))
+
+        val error = runCatching { store.updateTranscriptText("job-1", "  ", updatedAtMillis = 5000L) }.exceptionOrNull()
+
+        assertTrue("$error", error is IllegalArgumentException)
+        assertEquals("Keep me", store.getTranscript("job-1")!!.transcriptText)
+    }
 }

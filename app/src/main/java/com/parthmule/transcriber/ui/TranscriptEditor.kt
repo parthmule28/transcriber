@@ -20,13 +20,18 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 
@@ -37,16 +42,30 @@ import androidx.lifecycle.ViewModel
 class TranscriptDraft : ViewModel() {
     var jobId by mutableStateOf<String?>(null)
         private set
-    var text by mutableStateOf("")
+    var value by mutableStateOf(TextFieldValue())
+    var isSaving by mutableStateOf(false)
+        private set
 
-    fun start(jobId: String, text: String) {
-        this.text = text
+    fun start(jobId: String, text: String, cursor: Int) {
+        value = TextFieldValue(text, TextRange(cursor))
         this.jobId = jobId
+    }
+
+    /** The text to save, or null when there is nothing to save or a save is already running. */
+    fun beginSave(): String? {
+        val text = value.text.trim()
+        if (jobId == null || isSaving || text.isEmpty()) return null
+        isSaving = true
+        return text
+    }
+
+    fun endSave() {
+        isSaving = false
     }
 
     fun clear() {
         jobId = null
-        text = ""
+        value = TextFieldValue()
     }
 }
 
@@ -60,13 +79,17 @@ internal fun TranscriptEditor(
     onClose: () -> Unit,
 ) {
     var confirmDiscard by remember { mutableStateOf(false) }
-    val modified = draft.text != savedText
+    val modified = draft.value.text != savedText
 
     fun cancel() {
         if (modified) confirmDiscard = true else onClose()
     }
 
     BackHandler(onBack = ::cancel)
+
+    // Focus scrolls the field to the cursor, which starts at the paragraph being read.
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     if (confirmDiscard) {
         AlertDialog(
@@ -94,7 +117,7 @@ internal fun TranscriptEditor(
                     }
                 },
                 actions = {
-                    TextButton(onClick = onSave, enabled = modified && draft.text.isNotBlank()) {
+                    TextButton(onClick = onSave, enabled = modified && !draft.isSaving && draft.value.text.isNotBlank()) {
                         Text("Save")
                     }
                 },
@@ -102,13 +125,14 @@ internal fun TranscriptEditor(
         },
     ) { innerPadding ->
         TextField(
-            value = draft.text,
-            onValueChange = { draft.text = it },
+            value = draft.value,
+            onValueChange = { draft.value = it },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
-                .imePadding(),
+                .imePadding()
+                .focusRequester(focusRequester),
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 fontSize = fontSizeSp.sp,
                 lineHeight = (fontSizeSp * 1.6f).sp,

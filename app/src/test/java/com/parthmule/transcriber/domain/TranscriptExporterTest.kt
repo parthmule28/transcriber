@@ -4,6 +4,7 @@ import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -246,6 +247,87 @@ class TranscriptExporterTest {
             val name = TranscriptExporter.fileName(unit.repeat(300), "txt")
             assertTrue("$unit: ${name.toByteArray().size}", name.toByteArray().size <= 255)
             assertFalse("split emoji", name.contains('\uFFFD') || String(name.toByteArray()) != name)
+        }
+    }
+
+    private val hourPlan = ChunkPlanner.plan(3600.0)
+
+    /** Evenly long parts with distinct words, like real speech. */
+    private val hourChunks = hourPlan.associate { chunk ->
+        chunk.index to (0 until 60).joinToString(" ") { "c${chunk.index}w$it" } + "."
+    }
+
+    private fun exportEditedHour(edit: (String) -> String): List<Cue> = parse(
+        TranscriptExporter.toSrt(
+            transcript(edit(TranscriptAssembler.assemble(hourChunks)), 3600.0, hourPlan.size),
+            hourChunks,
+        ),
+    )
+
+    private fun cuesFor(indices: Iterable<Int>) =
+        indices.map { (hourPlan[it].startSeconds * 1000).toLong() to hourChunks.getValue(it) }
+
+    @Test
+    fun srt_deletedIntroDoesNotShiftLaterCues() {
+        val cues = exportEditedHour { it.removePrefix(hourChunks.getValue(0)) }
+        assertEquals(cuesFor(1..hourPlan.lastIndex), cues.map { it.start to it.text })
+    }
+
+    @Test
+    fun srt_longInsertionStaysInItsOwnCue() {
+        val note = (0 until 300).joinToString(" ") { "note$it" }
+        val cues = exportEditedHour { it.replace("c2w30", "c2w30 $note") }
+
+        assertEquals(cuesFor(3..hourPlan.lastIndex), cues.drop(3).map { it.start to it.text })
+        assertEquals(cuesFor(0..1), cues.take(2).map { it.start to it.text })
+        assertTrue(cues[2].text.contains("note299"))
+    }
+
+    @Test
+    fun srt_findsCueWhenItsOpeningWordsWereEdited() {
+        val cues = exportEditedHour {
+            it.removePrefix(hourChunks.getValue(0)).replace("c5w0 c5w1", "Corrected opening")
+        }
+        assertEquals(cuesFor(6..hourPlan.lastIndex), cues.drop(5).map { it.start to it.text })
+        assertTrue(cues[4].text, cues[4].text.startsWith("Corrected opening c5w2"))
+    }
+
+    @Test
+    fun srt_repeatedPhrasesAndRewritesStillProduceOrderedCues() {
+        val chunks = hourPlan.associate { it.index to "Thank you very much. ".repeat(20).trim() }
+        val text = TranscriptAssembler.assemble(chunks)
+        for (edited in listOf(text.replaceFirst("Thank", "Bless"), "A completely new text. ".repeat(80).trim())) {
+            val cues = parse(TranscriptExporter.toSrt(transcript(edited, 3600.0, hourPlan.size), chunks))
+            assertEquals(edited, cues.joinToString(" ") { it.text })
+            for (cue in cues) assertTrue("$cue", cue.start < cue.end)
+        }
+    }
+
+    @Test
+    fun srt_anyEditKeepsAllWordsInOrderedInRangeCues() {
+        val random = Random(14)
+        val vocabulary = listOf("yes", "okay", "नमस्ते", "これはテストです", "😀", "well,", "a", "thank you very much.")
+        repeat(500) { round ->
+            val live = round % 2 == 0
+            val duration = if (live) 600.0 else 1500.0
+            val count = if (live) random.nextInt(1, 40) else ChunkPlanner.plan(duration).size
+            val chunks = (0 until count).associateWith {
+                List(random.nextInt(0, 40)) { vocabulary.random(random) }.joinToString(" ")
+            }
+            val words = TranscriptAssembler.assemble(chunks).split(" ").toMutableList()
+            repeat(random.nextInt(0, 6)) {
+                val from = random.nextInt(0, words.size + 1)
+                val to = random.nextInt(from, words.size + 1)
+                if (random.nextBoolean()) words.subList(from, to).clear() else words.add(from, "inserted text")
+            }
+            val edited = words.joinToString(" ").trim()
+            if (edited.isEmpty()) return@repeat
+
+            val cues = parse(TranscriptExporter.toSrt(transcript(edited, duration, count), chunks))
+
+            assertEquals("round $round", edited.filterNot { it == ' ' }, cues.joinToString("") { it.text }.filterNot { it == ' ' })
+            assertTrue("round $round", cues.all { it.start < it.end && it.end <= duration * 1000 })
+            cues.zipWithNext { a, b -> assertTrue("round $round: $a $b", a.end <= b.start) }
         }
     }
 }

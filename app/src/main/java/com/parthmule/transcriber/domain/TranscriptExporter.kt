@@ -8,6 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 data class TimedText(
@@ -23,6 +24,8 @@ object TranscriptExporter {
     private val FILE_EXTENSION = Regex("\\.[A-Za-z][A-Za-z0-9]{1,4}$")
     private const val MAX_FILENAME_BYTES = 200
     private const val MAX_SNAP_CHARS = 30
+    private const val PROBE_CHARS = 30
+    private val PROBE_SHIFTS = listOf(0, -PROBE_CHARS, PROBE_CHARS, -2 * PROBE_CHARS, 2 * PROBE_CHARS)
 
     fun toPlainText(transcript: TranscriptEntity): String {
         val text = transcript.transcriptText.trim()
@@ -48,8 +51,8 @@ object TranscriptExporter {
     }
 
     /**
-     * Uses [segments] when available. Otherwise makes one cue per saved chunk, with
-     * the words taken from the transcript so that edits are kept.
+     * Uses [segments] and their own text when available. Otherwise makes one cue per saved
+     * chunk, with the words taken from the transcript so that edits are kept.
      */
     fun toSrt(
         transcript: TranscriptEntity,
@@ -108,24 +111,22 @@ object TranscriptExporter {
                     TranscriptAssembler.assemble(mapOf(0 to previous)).length
             }.coerceAtLeast(0)
         }
-        // Fraction of the text that ends with each chunk. Scaling by it absorbs edits.
+        // Fraction of the original text that comes before each chunk, then 1.0 for the end.
         val total = lengths.sum().toDouble()
         val fractions = lengths.runningFold(0) { sum, length -> sum + length }.map { it / total }
+
+        val original = TranscriptAssembler.assemble(parts.toMap())
+        val originalCuts = fractions.drop(1).dropLast(1)
+            .map { snapToWordBoundary(original, (it * original.length).roundToInt()) }
+        val cuts = listOf(0) + locateCuts(original, text, originalCuts) + text.length
 
         // Live recordings save short segments, so their indices do not match the 5-minute plan.
         val plan = ChunkPlanner.plan(duration).takeIf { plan ->
             transcript.totalChunks == plan.size && parts.last().first < plan.size
         }
 
-        var textStart = 0
         return parts.mapIndexed { i, (index, _) ->
-            val textEnd = if (i == parts.lastIndex) {
-                text.length
-            } else {
-                snapToWordBoundary(text, (fractions[i + 1] * text.length).toInt()).coerceAtLeast(textStart)
-            }
-            val cueText = text.substring(textStart, textEnd)
-            textStart = textEnd
+            val cueText = text.substring(cuts[i], cuts[i + 1])
             if (plan != null) {
                 TimedText(plan[index].startSeconds, plan.getOrNull(index + 1)?.startSeconds ?: duration, cueText)
             } else {
@@ -134,13 +135,64 @@ object TranscriptExporter {
         }
     }
 
-    /** Moves [cut] to the nearest space, or leaves it for scripts written without spaces. */
-    private fun snapToWordBoundary(text: String, cut: Int): Int {
-        for (distance in 0..MAX_SNAP_CHARS) {
-            if (text.getOrNull(cut + distance) == ' ') return cut + distance
-            if (text.getOrNull(cut - distance) == ' ') return cut - distance
+    /**
+     * Finds where [cuts] in the [original] text fall in the [edited] text. Each cut is located
+     * by unchanged words near it; cuts without any are placed proportionally between the others.
+     */
+    private fun locateCuts(original: String, edited: String, cuts: List<Int>): List<Int> {
+        if (original == edited) return cuts
+        val located = arrayOfNulls<Int>(cuts.size)
+        var previous = 0
+        cuts.forEachIndexed { i, cut ->
+            findCut(original, edited, cut)?.takeIf { it >= previous }?.let {
+                located[i] = it
+                previous = it
+            }
         }
-        return if (text.getOrNull(cut)?.isLowSurrogate() == true) cut + 1 else cut
+
+        var before = 0 to 0
+        return cuts.mapIndexed { i, cut ->
+            val found = located[i] ?: run {
+                val next = (i + 1..cuts.lastIndex).firstOrNull { located[it] != null }
+                val after = if (next != null) cuts[next] to located[next]!! else original.length to edited.length
+                val progress = (cut - before.first).toDouble() / (after.first - before.first).coerceAtLeast(1)
+                val estimate = before.second + (progress * (after.second - before.second)).roundToInt()
+                snapToWordBoundary(edited, estimate).coerceIn(before.second, after.second)
+            }
+            before = cut to found
+            found
+        }
+    }
+
+    private fun findCut(original: String, edited: String, cut: Int): Int? {
+        val wordStart = if (original.getOrNull(cut) == ' ') cut + 1 else cut
+        for (shift in PROBE_SHIFTS) {
+            val from = wordStart + shift
+            if (from < 0 || from + PROBE_CHARS > original.length) continue
+            val probe = original.substring(from, from + PROBE_CHARS)
+            val position = uniqueIndexOf(edited, probe) ?: continue
+            // A phrase that repeats in the original could match the wrong place.
+            if (uniqueIndexOf(original, probe) == null) continue
+            return snapToWordBoundary(edited, (position - shift).coerceIn(0, edited.length))
+        }
+        return null
+    }
+
+    private fun uniqueIndexOf(text: String, probe: String): Int? {
+        val first = text.indexOf(probe)
+        return first.takeIf { it >= 0 && text.indexOf(probe, startIndex = it + 1) < 0 }
+    }
+
+    /** Moves [cut] to the nearest word boundary, or leaves it for scripts written without spaces. */
+    private fun snapToWordBoundary(text: String, cut: Int): Int {
+        fun isBoundary(position: Int) = position == 0 || position == text.length ||
+            text.getOrNull(position) == ' ' || text.getOrNull(position - 1) == ' '
+
+        for (distance in 0..MAX_SNAP_CHARS) {
+            if (isBoundary(cut + distance)) return cut + distance
+            if (isBoundary(cut - distance)) return cut - distance
+        }
+        return if (text[cut].isLowSurrogate()) cut + 1 else cut
     }
 
     private fun collapseWhitespace(text: String): String = text.trim().replace(WHITESPACE, " ")

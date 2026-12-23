@@ -29,7 +29,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,9 +43,23 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.delay
 
+/** Playback place and speed, kept by the screen so they outlive the player itself. */
+class PlaybackMemory(positionMs: Int = 0, speed: Float = 1f) {
+    var positionMs by mutableIntStateOf(positionMs)
+    var speed by mutableFloatStateOf(speed)
+
+    companion object {
+        val Saver = listSaver<PlaybackMemory, Any>(
+            save = { listOf(it.positionMs, it.speed) },
+            restore = { PlaybackMemory(it[0] as Int, it[1] as Float) },
+        )
+    }
+}
+
 @Composable
 fun AudioPlayerCard(
     audioFile: File,
+    memory: PlaybackMemory,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -53,10 +67,8 @@ fun AudioPlayerCard(
     var isPrepared by remember(audioFile.absolutePath) { mutableStateOf(false) }
     var isPlaying by remember(audioFile.absolutePath) { mutableStateOf(false) }
     var durationMs by remember(audioFile.absolutePath) { mutableIntStateOf(0) }
-    var positionMs by remember(audioFile.absolutePath) { mutableIntStateOf(0) }
     var isSeeking by remember(audioFile.absolutePath) { mutableStateOf(false) }
     var seekDraftMs by remember(audioFile.absolutePath) { mutableIntStateOf(0) }
-    var speed by rememberSaveable { mutableFloatStateOf(1f) }
     var loadError by remember(audioFile.absolutePath) { mutableStateOf<String?>(null) }
 
     DisposableEffect(audioFile.absolutePath) {
@@ -64,12 +76,14 @@ fun AudioPlayerCard(
         mediaPlayer = player
         player.setOnPreparedListener { mp ->
             durationMs = mp.duration.coerceAtLeast(0)
+            memory.positionMs = memory.positionMs.coerceIn(0, durationMs)
+            if (memory.positionMs > 0) runCatching { mp.seekTo(memory.positionMs) }
             isPrepared = true
             loadError = null
         }
         player.setOnCompletionListener {
             isPlaying = false
-            positionMs = durationMs
+            memory.positionMs = durationMs
         }
         player.setOnErrorListener { _, _, _ ->
             isPlaying = false
@@ -98,7 +112,7 @@ fun AudioPlayerCard(
         val player = mediaPlayer ?: return@LaunchedEffect
         while (isPlaying) {
             if (!isSeeking) {
-                positionMs = runCatching { player.currentPosition }.getOrDefault(positionMs)
+                memory.positionMs = runCatching { player.currentPosition }.getOrDefault(memory.positionMs)
             }
             delay(200L)
         }
@@ -109,7 +123,7 @@ fun AudioPlayerCard(
     fun applySpeed() {
         val player = mediaPlayer ?: return
         if (!isPrepared || !isPlaying) return
-        val targetSpeed = speed
+        val targetSpeed = memory.speed
         runCatching {
             player.playbackParams = player.playbackParams.apply {
                 this.speed = targetSpeed
@@ -121,7 +135,7 @@ fun AudioPlayerCard(
     fun seekTo(targetMs: Int) {
         val player = mediaPlayer ?: return
         runCatching { player.seekTo(targetMs) }
-        positionMs = targetMs
+        memory.positionMs = targetMs
         applySpeed()
     }
 
@@ -132,7 +146,7 @@ fun AudioPlayerCard(
             isPlaying = false
             return
         }
-        if (durationMs > 0 && positionMs >= durationMs) {
+        if (durationMs > 0 && memory.positionMs >= durationMs) {
             seekTo(0)
         }
         runCatching {
@@ -158,7 +172,7 @@ fun AudioPlayerCard(
                     color = colors.error,
                 )
             } else {
-                val shownMs = if (isSeeking) seekDraftMs else positionMs
+                val shownMs = if (isSeeking) seekDraftMs else memory.positionMs
                 val maxMs = durationMs.coerceAtLeast(1)
                 val canSeek = isPrepared && durationMs > 0
                 Slider(
@@ -199,7 +213,7 @@ fun AudioPlayerCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         TextButton(
-                            onClick = { seekTo(skipTarget(positionMs, durationMs, -SKIP_MS)) },
+                            onClick = { seekTo(skipTarget(memory.positionMs, durationMs, -SKIP_MS)) },
                             enabled = canSeek,
                             modifier = Modifier.semantics { contentDescription = "Skip back 10 seconds" },
                         ) {
@@ -221,7 +235,7 @@ fun AudioPlayerCard(
                             }
                         }
                         TextButton(
-                            onClick = { seekTo(skipTarget(positionMs, durationMs, SKIP_MS)) },
+                            onClick = { seekTo(skipTarget(memory.positionMs, durationMs, SKIP_MS)) },
                             enabled = canSeek,
                             modifier = Modifier.semantics { contentDescription = "Skip forward 10 seconds" },
                         ) {
@@ -230,16 +244,16 @@ fun AudioPlayerCard(
                     }
                     FilledTonalButton(
                         onClick = {
-                            speed = nextPlaybackSpeed(speed)
+                            memory.speed = nextPlaybackSpeed(memory.speed)
                             applySpeed()
                         },
                         enabled = isPrepared,
                         contentPadding = PaddingValues(horizontal = 12.dp),
                         modifier = Modifier.semantics {
-                            contentDescription = "Playback speed ${formatPlaybackSpeed(speed)}"
+                            contentDescription = "Playback speed ${formatPlaybackSpeed(memory.speed)}"
                         },
                     ) {
-                        Text(formatPlaybackSpeed(speed))
+                        Text(formatPlaybackSpeed(memory.speed))
                     }
                 }
             }

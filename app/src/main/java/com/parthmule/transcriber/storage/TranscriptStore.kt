@@ -36,6 +36,7 @@ interface TranscriptStore {
         transcriptText: String,
         updatedAtMillis: Long = System.currentTimeMillis(),
     ) {
+        require(transcriptText.isNotBlank()) { "Transcript text must not be blank." }
         val existing = getTranscript(id) ?: return
         upsertTranscript(existing.copy(transcriptText = transcriptText, updatedAtMillis = updatedAtMillis))
     }
@@ -81,8 +82,10 @@ class RoomTranscriptStore(
         dao.updateTitle(id, trimmed, updatedAtMillis)
     }
 
-    override suspend fun updateTranscriptText(id: String, transcriptText: String, updatedAtMillis: Long) =
+    override suspend fun updateTranscriptText(id: String, transcriptText: String, updatedAtMillis: Long) {
+        require(transcriptText.isNotBlank()) { "Transcript text must not be blank." }
         dao.updateTranscriptText(id, transcriptText, updatedAtMillis)
+    }
 
     override fun observeTranscript(id: String): Flow<TranscriptEntity?> = dao.observeById(id)
 

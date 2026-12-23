@@ -450,6 +450,7 @@ class MainActivity : ComponentActivity() {
                             TranscriptDetailScreen(
                                 transcript = loaded,
                                 isJobRunning = activeJob != null,
+                                isThisJobActive = activeJob?.jobId == loaded.id,
                                 draft = transcriptDraft,
                                 exportCache = exportCache,
                                 loadChunks = {
