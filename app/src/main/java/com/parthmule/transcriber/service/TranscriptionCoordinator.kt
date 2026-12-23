@@ -114,7 +114,7 @@ class TranscriptionCoordinator(
                 ),
             )
 
-            val missingSpans = planned.filter { it.index !in completedText }
+            val missingSpans = planned.filter { !completedText.containsKey(it.index) }
             val preparedChunks = mutableListOf<PreparedChunk>()
             for (span in missingSpans) {
                 onProgress(
