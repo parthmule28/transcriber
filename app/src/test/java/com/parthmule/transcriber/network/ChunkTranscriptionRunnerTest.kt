@@ -1,7 +1,9 @@
 package com.parthmule.transcriber.network
 
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -205,5 +207,44 @@ class ChunkTranscriptionRunnerTest {
 
         assertTrue(report.isComplete)
         assertTrue(chunk1Extracted.isCompleted)
+    }
+
+    @Test
+    fun inFlightBudgetDuringConcurrentStart_serializesRetriesWithoutColliding() = runTest {
+        val active = AtomicInteger(0)
+        val attemptsByChunk = ConcurrentHashMap<Int, AtomicInteger>()
+
+        val api = FakeTranscriptionApi { index ->
+            attemptsByChunk.computeIfAbsent(index) { AtomicInteger(0) }.incrementAndGet()
+            try {
+                if (active.incrementAndGet() > 1) {
+                    throw OpenRouterException.InFlightBudget(retryAfterSeconds = 1.0)
+                }
+                delay(5_000L)
+                ChunkTranscriptionResult("Part $index done.", TranscriptionUsage(10.0, 0.001), "g$index")
+            } finally {
+                active.decrementAndGet()
+            }
+        }
+
+        val runner = ChunkTranscriptionRunner(
+            api = api,
+            initialConcurrency = 2,
+            maxRetries = 3,
+            delayFn = { delay(it) },
+        )
+        val report = runner.run(
+            apiKey = "sk-or-v1-test",
+            model = "openai/whisper-large-v3-turbo",
+            chunks = (0..4).map { PreparedChunk(it, File("chunk_$it.m4a"), "audio/mp4") },
+        )
+
+        assertTrue(report.isComplete)
+        assertTrue(report.failedChunks.isEmpty())
+        assertEquals(5, report.completedChunks.size)
+        assertEquals(2, attemptsByChunk[1]?.get())
+        assertEquals(1, attemptsByChunk[2]?.get())
+        assertEquals(1, attemptsByChunk[3]?.get())
+        assertEquals(1, attemptsByChunk[4]?.get())
     }
 }

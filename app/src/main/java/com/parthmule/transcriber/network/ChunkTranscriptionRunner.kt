@@ -16,7 +16,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 data class PreparedChunk(
     val index: Int,
@@ -101,11 +100,20 @@ class ChunkTranscriptionRunner(
         val costs = ConcurrentHashMap<Int, Double?>()
         val hasMissingCost = AtomicInteger(0)
 
-        val serialLock = Semaphore(1)
+        val workerCount = initialConcurrency.coerceAtLeast(1)
+        val uploadGate = Semaphore(workerCount)
+        val retiredPermits = AtomicInteger(0)
+        val maxRetirablePermits = workerCount - 1
+        fun tryRetirePermit(): Boolean {
+            while (true) {
+                val current = retiredPermits.get()
+                if (current >= maxRetirablePermits) return false
+                if (retiredPermits.compareAndSet(current, current + 1)) return true
+            }
+        }
         val throttledToSerial = AtomicBoolean(false)
         val inFlight = AtomicInteger(0)
         val childCancellation = AtomicReference<CancellationException?>(null)
-        val workerCount = initialConcurrency.coerceAtLeast(1)
 
         val channel = Channel<PreparedChunk>(
             capacity = PREFETCH_CAPACITY,
@@ -136,39 +144,22 @@ class ChunkTranscriptionRunner(
             launch {
                 for (prepared in channel) {
                     try {
-                        if (throttledToSerial.get()) {
-                            serialLock.withPermit {
-                                processChunk(
-                                    apiKey = apiKey,
-                                    model = model,
-                                    language = language,
-                                    chunk = prepared,
-                                    total = totalChunks,
-                                    completed = completed,
-                                    failed = failed,
-                                    costs = costs,
-                                    hasMissingCost = hasMissingCost,
-                                    inFlight = inFlight,
-                                    onThrottle = { throttledToSerial.set(true) },
-                                    onEvent = onEvent,
-                                )
-                            }
-                        } else {
-                            processChunk(
-                                apiKey = apiKey,
-                                model = model,
-                                language = language,
-                                chunk = prepared,
-                                total = totalChunks,
-                                completed = completed,
-                                failed = failed,
-                                costs = costs,
-                                hasMissingCost = hasMissingCost,
-                                inFlight = inFlight,
-                                onThrottle = { throttledToSerial.set(true) },
-                                onEvent = onEvent,
-                            )
-                        }
+                        processChunk(
+                            apiKey = apiKey,
+                            model = model,
+                            language = language,
+                            chunk = prepared,
+                            total = totalChunks,
+                            completed = completed,
+                            failed = failed,
+                            costs = costs,
+                            hasMissingCost = hasMissingCost,
+                            inFlight = inFlight,
+                            uploadGate = uploadGate,
+                            throttledToSerial = throttledToSerial,
+                            tryRetirePermit = ::tryRetirePermit,
+                            onEvent = onEvent,
+                        )
                     } catch (cancelled: CancellationException) {
                         childCancellation.compareAndSet(null, cancelled)
                         producer.cancel()
@@ -221,13 +212,17 @@ class ChunkTranscriptionRunner(
         costs: ConcurrentHashMap<Int, Double?>,
         hasMissingCost: AtomicInteger,
         inFlight: AtomicInteger,
-        onThrottle: () -> Unit,
+        uploadGate: Semaphore,
+        throttledToSerial: AtomicBoolean,
+        tryRetirePermit: () -> Boolean,
         onEvent: (ChunkEvent) -> Unit,
     ) {
         onEvent(ChunkEvent.Started(chunk.index, total))
         var attempt = 0
         while (true) {
+            uploadGate.acquire()
             val concurrentAtCall = inFlight.incrementAndGet()
+            var retryError: OpenRouterException? = null
             try {
                 val result = api.transcribeChunk(
                     apiKey = apiKey,
@@ -257,32 +252,38 @@ class ChunkTranscriptionRunner(
                     error is OpenRouterException.RateLimited ||
                     isConcurrentCreditHold
                 if (retryable) {
-                    onThrottle()
+                    throttledToSerial.set(true)
                 }
                 if (!retryable || attempt >= maxRetries) {
                     failed[chunk.index] = error
                     onEvent(ChunkEvent.Failed(chunk.index, total, error))
                     return
                 }
-
-                val rawDelayMillis = error.retryAfterSeconds
-                    ?.let { ceil(it * 1000.0).toLong() }
-                    ?: (baseRetryDelayMillis * 2.0.pow(attempt)).toLong()
-                val cappedDelayMillis = min(rawDelayMillis.coerceAtLeast(0L), maxRetryDelayMillis)
-                attempt += 1
-                onEvent(
-                    ChunkEvent.Retrying(
-                        index = chunk.index,
-                        total = total,
-                        attempt = attempt,
-                        delaySeconds = cappedDelayMillis / 1000.0,
-                        statusCode = error.statusCode,
-                    ),
-                )
-                delayFn(cappedDelayMillis)
+                retryError = error
             } finally {
                 inFlight.decrementAndGet()
+                val shouldRetire = throttledToSerial.get() && tryRetirePermit()
+                if (!shouldRetire) {
+                    uploadGate.release()
+                }
             }
+
+            val error = retryError ?: return
+            val rawDelayMillis = error.retryAfterSeconds
+                ?.let { ceil(it * 1000.0).toLong() }
+                ?: (baseRetryDelayMillis * 2.0.pow(attempt)).toLong()
+            val cappedDelayMillis = min(rawDelayMillis.coerceAtLeast(0L), maxRetryDelayMillis)
+            attempt += 1
+            onEvent(
+                ChunkEvent.Retrying(
+                    index = chunk.index,
+                    total = total,
+                    attempt = attempt,
+                    delaySeconds = cappedDelayMillis / 1000.0,
+                    statusCode = error.statusCode,
+                ),
+            )
+            delayFn(cappedDelayMillis)
         }
     }
 

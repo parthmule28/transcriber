@@ -131,7 +131,17 @@ class OpenRouterClient(
             .build()
 
         val startMs = System.currentTimeMillis()
-        val (bodyText, generationId) = executeRequest(request)
+        val (bodyText, generationId) = try {
+            executeRequest(request)
+        } catch (e: OpenRouterException) {
+            runCatching {
+                Log.w(
+                    TAG,
+                    "transcribe err status=${e.statusCode} type=${e.javaClass.simpleName} retryAfter=${e.retryAfterSeconds} elapsedMs=${System.currentTimeMillis() - startMs}",
+                )
+            }
+            throw e
+        }
         val root = parseObject(bodyText)
         val text = root.stringOrNull("text") ?: throw OpenRouterException.ProviderFailure(200)
         val rawUsage = root["usage"] as? JsonObject
