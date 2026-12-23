@@ -5,9 +5,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,31 +20,41 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.parthmule.transcriber.service.ActiveJobState
 import com.parthmule.transcriber.storage.JobStatus
-import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.storage.TranscriptSummary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,9 +63,11 @@ fun HomeScreen(
     hasApiKey: Boolean,
     zdrAcknowledged: Boolean,
     activeJob: ActiveJobState?,
-    transcripts: List<TranscriptEntity>,
+    transcripts: List<TranscriptSummary>,
+    searchQuery: String,
     isStartingJob: Boolean,
     statusError: String?,
+    onSearchQueryChange: (String) -> Unit,
     onAudioSelected: (Uri) -> Unit,
     onClearSelectedAudio: () -> Unit,
     onStartTranscription: (Uri, String) -> Unit,
@@ -62,11 +76,17 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val readyToTranscribe = hasApiKey && zdrAcknowledged
+
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+
     val visibleTranscripts = remember(transcripts, activeJob?.jobId) {
         val activeId = activeJob?.jobId
         if (activeId == null) transcripts else transcripts.filterNot { it.id == activeId }
     }
+    val canSearch = transcripts.isNotEmpty() || searchQuery.isNotBlank()
+    val filteredTranscripts = visibleTranscripts
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -80,16 +100,31 @@ fun HomeScreen(
         sharedAudioUri?.let { uri -> resolveDisplayName(context.contentResolver, uri) }
     }
 
+    val colors = MaterialTheme.colorScheme
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Transcriber",
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                },
+            LargeTopAppBar(
+                title = { Text("Transcriber") },
                 actions = {
+                    if (canSearch) {
+                        IconButton(
+                            onClick = {
+                                if (searchOpen) {
+                                    searchOpen = false
+                                    onSearchQueryChange("")
+                                } else {
+                                    searchOpen = true
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = if (searchOpen) "Close search" else "Search",
+                            )
+                        }
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Filled.Settings,
@@ -97,52 +132,81 @@ fun HomeScreen(
                         )
                     }
                 },
+                scrollBehavior = scrollBehavior,
             )
         },
+        floatingActionButton = {
+            if (activeJob == null && !isStartingJob) {
+                ExtendedFloatingActionButton(
+                    onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("Import audio") },
+                )
+            }
+        },
     ) { innerPadding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(innerPadding),
         ) {
-            item {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Pick an audio file or share a voice note from Samsung Voice Recorder or WhatsApp.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            AnimatedVisibility(visible = searchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    placeholder = { Text("Search titles or transcript text") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(28.dp),
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear")
+                            }
+                        }
+                    },
                 )
             }
 
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+
             if (!readyToTranscribe) {
-                item {
+                item(key = "setup") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerHigh),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "One-time setup needed",
+                                text = "Finish setup",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = if (!hasApiKey) {
-                                    "Add your OpenRouter API key in Settings before transcribing."
+                                    "Add your OpenRouter API key in Settings to start transcribing."
                                 } else {
-                                    "Confirm Zero Data Retention (ZDR) in Settings before transcribing."
+                                    "Confirm Zero Data Retention (ZDR) in Settings to start transcribing."
                                 },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
                             )
-                            OutlinedButton(onClick = onOpenSettings) {
+                            TextButton(
+                                onClick = onOpenSettings,
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
                                 Text("Open Settings")
                             }
                         }
@@ -150,35 +214,18 @@ fun HomeScreen(
                 }
             }
 
-            item {
-                Button(
-                    onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                    enabled = activeJob == null && !isStartingJob,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Text(
-                        text = "Choose Audio File",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-            }
-
             if (statusError != null) {
-                item {
+                item(key = "error") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.errorContainer),
                     ) {
                         Text(
                             text = statusError,
-                            modifier = Modifier.padding(14.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(16.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onErrorContainer,
                         )
                     }
                 }
@@ -186,42 +233,41 @@ fun HomeScreen(
 
             if (sharedAudioUri != null && activeJob == null) {
                 val resolvedTitle = displayName ?: sharedAudioUri.lastPathSegment ?: "Audio recording"
-                item {
+                item(key = "selected") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Selected audio",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
                                 text = resolvedTitle,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onSecondaryContainer,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (isStartingJob) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                 Text(
                                     text = "Loading audio file…",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = colors.onSecondaryContainer,
                                 )
                             } else if (!readyToTranscribe) {
                                 Text(
-                                    text = "Finish setup in Settings (API key + ZDR) to transcribe.",
+                                    text = "Finish setup in Settings to transcribe this file.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = colors.onSecondaryContainer,
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 if (readyToTranscribe) {
                                     Button(
                                         onClick = { onStartTranscription(sharedAudioUri, resolvedTitle) },
@@ -235,7 +281,7 @@ fun HomeScreen(
                                     }
                                 }
                                 TextButton(onClick = onClearSelectedAudio, enabled = !isStartingJob) {
-                                    Text("Clear")
+                                    Text("Dismiss")
                                 }
                             }
                         }
@@ -244,12 +290,11 @@ fun HomeScreen(
             }
 
             if (activeJob != null) {
-                item {
+                item(key = "active-${activeJob.jobId}") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -260,22 +305,16 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Transcribing",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = activeJob.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                Text(
+                                    text = activeJob.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 TextButton(onClick = onCancelTranscription) {
-                                    Text("Cancel")
+                                    Text("Cancel", color = colors.onPrimaryContainer)
                                 }
                             }
 
@@ -298,14 +337,14 @@ fun HomeScreen(
                                 Text(
                                     text = activeJob.statusLine,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = colors.onPrimaryContainer,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (activeJob.totalChunks > 0) {
                                     Text(
-                                        text = "${activeJob.completedChunks}/${activeJob.totalChunks} done",
+                                        text = "${activeJob.completedChunks} of ${activeJob.totalChunks}",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = colors.onPrimaryContainer,
                                     )
                                 }
                             }
@@ -314,7 +353,8 @@ fun HomeScreen(
                                 Text(
                                     text = activeJob.liveTranscript,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 5,
+                                    color = colors.onPrimaryContainer,
+                                    maxLines = 4,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -323,106 +363,129 @@ fun HomeScreen(
                 }
             }
 
-            item {
-                Text(
-                    text = "Recent Transcripts",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-
-            if (visibleTranscripts.isEmpty() && activeJob == null) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            if (visibleTranscripts.isEmpty() && searchQuery.isNotBlank()) {
+                item(key = "no-results") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp, horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "No transcripts yet. Choose a file to get started.",
-                            modifier = Modifier.padding(20.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "No matching recordings",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
-            } else if (visibleTranscripts.isEmpty()) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            } else if (visibleTranscripts.isEmpty() && activeJob == null) {
+                item(key = "empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 72.dp, horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Your active transcript will appear here when finished.",
-                            modifier = Modifier.padding(20.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "No transcripts yet.\nTap Import audio or share a recording from Voice Recorder or WhatsApp.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
             } else {
-                items(visibleTranscripts, key = { it.id }) { item ->
-                    TranscriptHistoryCard(
-                        entity = item,
+                items(
+                    items = filteredTranscripts,
+                    key = { it.id },
+                    contentType = { "summary" },
+                ) { item ->
+                    TranscriptSummaryCard(
+                        item = item,
                         onClick = { onOpenTranscript(item.id) },
                     )
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(20.dp)) }
+            item(key = "fab-spacer") { Spacer(modifier = Modifier.height(88.dp)) }
+        }
         }
     }
 }
 
 @Composable
-private fun TranscriptHistoryCard(
-    entity: TranscriptEntity,
+private fun TranscriptSummaryCard(
+    item: TranscriptSummary,
     onClick: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = entity.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val statusLabel = when (entity.status) {
-                JobStatus.COMPLETED.name -> "Complete"
-                JobStatus.RUNNING.name -> "Running (${entity.completedChunks}/${entity.totalChunks})"
-                JobStatus.PARTIAL.name -> "Partial (${entity.completedChunks}/${entity.totalChunks})"
-                JobStatus.CANCELLED.name -> "Cancelled"
-                else -> "Failed"
-            }
-            val meta = buildString {
-                if (entity.durationSeconds > 0.0) {
-                    append(formatDuration(entity.durationSeconds))
-                    append(" · ")
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val meta = buildString {
+                    append(formatRelativeDate(item.updatedAtMillis))
+                    if (item.durationSeconds > 0.0) {
+                        append(" · ")
+                        append(formatDuration(item.durationSeconds))
+                    }
+                    item.totalCost?.let {
+                        append(" · ")
+                        append(formatCost(it))
+                    }
                 }
-                append(statusLabel)
-                entity.totalCost?.let { append(String.format(" · $%.4f", it)) }
-            }
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            if (entity.transcriptText.isNotBlank()) {
                 Text(
-                    text = entity.transcriptText,
+                    text = meta,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.onSurfaceVariant,
+                )
+
+                if (item.status != JobStatus.COMPLETED.name) {
+                    val (label, color) = when (item.status) {
+                        JobStatus.RUNNING.name ->
+                            "Running (${item.completedChunks}/${item.totalChunks})" to colors.primary
+                        JobStatus.PARTIAL.name ->
+                            "Partial (${item.completedChunks}/${item.totalChunks})" to colors.error
+                        JobStatus.CANCELLED.name ->
+                            "Cancelled" to colors.onSurfaceVariant
+                        else ->
+                            "Failed" to colors.error
+                    }
+                    Text(
+                        text = "· $label",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = color,
+                    )
+                }
+            }
+
+            if (item.previewText.isNotBlank()) {
+                Text(
+                    text = item.previewText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
         }

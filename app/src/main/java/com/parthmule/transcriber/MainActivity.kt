@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
@@ -29,6 +30,7 @@ import com.parthmule.transcriber.service.TranscriptionServiceState
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
+import com.parthmule.transcriber.storage.TranscriptSummary
 import com.parthmule.transcriber.ui.HomeScreen
 import com.parthmule.transcriber.ui.SettingsScreen
 import com.parthmule.transcriber.ui.TranscriptDetailScreen
@@ -67,21 +69,35 @@ class MainActivity : ComponentActivity() {
             TranscriberTheme {
                 val scope = rememberCoroutineScope()
                 var currentScreen by remember { mutableStateOf<Screen>(Screen.Home) }
-                var hasApiKey by remember { mutableStateOf(apiKeyStore.hasKey()) }
+                var hasApiKey by remember { mutableStateOf(apiKeyStore.hasStoredKeyCiphertext()) }
                 var zdrAcknowledged by remember { mutableStateOf(apiKeyStore.isZdrAcknowledged()) }
                 var isStartingJob by remember { mutableStateOf(false) }
                 var statusError by remember { mutableStateOf<String?>(null) }
+                var homeSearchQuery by rememberSaveable { mutableStateOf("") }
 
-                val transcripts by transcriptStore.observeTranscripts()
-                    .collectAsState(initial = emptyList())
+                val transcripts: List<TranscriptSummary> by remember(homeSearchQuery) {
+                    if (homeSearchQuery.isBlank()) {
+                        transcriptStore.observeSummaries()
+                    } else {
+                        transcriptStore.searchSummaries(homeSearchQuery)
+                    }
+                }.collectAsState(initial = emptyList())
                 val activeJob by TranscriptionServiceState.activeJob.collectAsState()
+
+                LaunchedEffect(Unit) {
+                    val verifiedKey = withContext(Dispatchers.IO) {
+                        apiKeyStore.hasKey()
+                    }
+                    hasApiKey = verifiedKey
+                }
 
                 LaunchedEffect(Unit) {
                     if (TranscriptionServiceState.activeJob.value == null) {
                         withContext(Dispatchers.IO) {
-                            val existing = transcriptStore.observeTranscripts().first()
-                            for (entity in existing) {
-                                if (entity.status == JobStatus.RUNNING.name) {
+                            val existing = transcriptStore.observeSummaries().first()
+                            for (summary in existing) {
+                                if (summary.status == JobStatus.RUNNING.name) {
+                                    val entity = transcriptStore.getTranscript(summary.id) ?: continue
                                     val recoveredStatus = if (entity.completedChunks > 0) {
                                         JobStatus.PARTIAL.name
                                     } else {
@@ -107,8 +123,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 fun refreshSettingsState() {
-                    hasApiKey = apiKeyStore.hasKey()
                     zdrAcknowledged = apiKeyStore.isZdrAcknowledged()
+                    hasApiKey = apiKeyStore.hasStoredKeyCiphertext()
+                    scope.launch {
+                        hasApiKey = withContext(Dispatchers.IO) { apiKeyStore.hasKey() }
+                    }
                 }
 
                 BackHandler(enabled = currentScreen != Screen.Home) {
@@ -132,14 +151,21 @@ class MainActivity : ComponentActivity() {
                     )
 
                     is Screen.Detail -> {
-                        val entity = transcripts.firstOrNull { it.id == screen.jobId }
-                        if (entity == null) {
-                            currentScreen = Screen.Home
-                        } else {
+                        val entity by transcriptStore.observeTranscript(screen.jobId)
+                            .collectAsState(initial = null)
+                        val loaded = entity
+                        if (loaded != null) {
                             TranscriptDetailScreen(
-                                transcript = entity,
+                                transcript = loaded,
                                 isJobRunning = activeJob != null,
                                 onBack = { currentScreen = Screen.Home },
+                                onRename = { target, newTitle ->
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            transcriptStore.renameTranscript(target.id, newTitle)
+                                        }
+                                    }
+                                },
                                 onRetry = { target ->
                                     val cachedFile = target.cachedAudioPath?.let(::File)
                                     if (cachedFile != null && cachedFile.isFile) {
@@ -173,8 +199,10 @@ class MainActivity : ComponentActivity() {
                         zdrAcknowledged = zdrAcknowledged,
                         activeJob = activeJob,
                         transcripts = transcripts,
+                        searchQuery = homeSearchQuery,
                         isStartingJob = isStartingJob,
                         statusError = statusError,
+                        onSearchQueryChange = { homeSearchQuery = it },
                         onAudioSelected = { uri ->
                             statusError = null
                             selectedAudioUri.value = uri

@@ -30,6 +30,24 @@ data class TranscriptEntity(
     val updatedAtMillis: Long,
 )
 
+/**
+ * Lightweight projection for the Home list so Room never loads multi-tens-of-KB
+ * transcript bodies into memory until a user opens a specific recording.
+ */
+data class TranscriptSummary(
+    val id: String,
+    val title: String,
+    val durationSeconds: Double,
+    val modelId: String,
+    val status: String,
+    val completedChunks: Int,
+    val totalChunks: Int,
+    val previewText: String,
+    val totalCost: Double?,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+)
+
 @Entity(
     tableName = "transcript_chunks",
     primaryKeys = ["jobId", "chunkIndex"],

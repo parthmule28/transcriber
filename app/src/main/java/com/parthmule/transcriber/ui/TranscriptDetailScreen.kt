@@ -5,29 +5,41 @@ import android.content.ClipboardManager
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -35,13 +47,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,9 +69,16 @@ import com.parthmule.transcriber.data.CuratedSttModels
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
 import java.io.File
+import java.text.NumberFormat
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class ReaderSearchState(
+    val hits: List<ParagraphSearchHit> = emptyList(),
+    val hitIndicesByParagraph: Map<Int, List<Pair<Int, IntRange>>> = emptyMap(),
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,13 +86,22 @@ fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
     onBack: () -> Unit,
+    onRename: (TranscriptEntity, String) -> Unit,
     onRetry: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+
     var confirmDelete by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf(transcript.title) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var activeHitIndex by rememberSaveable(searchQuery) { mutableIntStateOf(0) }
+    var fontSizeSp by rememberSaveable { mutableIntStateOf(17) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
@@ -83,7 +118,7 @@ fun TranscriptDetailScreen(
                     }
                 }
                 snackbarHostState.showSnackbar(
-                    if (saved) "Transcript exported." else "Could not save transcript file.",
+                    if (saved) "Transcript saved." else "Could not save transcript file.",
                 )
             }
         }
@@ -97,6 +132,94 @@ fun TranscriptDetailScreen(
         transcript.status != JobStatus.RUNNING.name &&
         transcript.cachedAudioPath?.let { File(it).isFile } == true
 
+    val paragraphs by produceState(
+        initialValue = emptyList<String>(),
+        key1 = transcript.transcriptText,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            splitIntoDisplayParagraphs(transcript.transcriptText)
+        }
+    }
+
+    val wordCount by produceState(
+        initialValue = 0,
+        key1 = transcript.transcriptText,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            countWords(transcript.transcriptText)
+        }
+    }
+
+    val searchState by produceState(
+        initialValue = ReaderSearchState(),
+        key1 = paragraphs,
+        key2 = searchQuery,
+        key3 = searchOpen,
+    ) {
+        val needle = if (searchOpen) searchQuery.trim() else ""
+        if (needle.isEmpty() || paragraphs.isEmpty()) {
+            value = ReaderSearchState()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            val hits = findParagraphSearchHits(paragraphs, needle)
+            val grouped = HashMap<Int, MutableList<Pair<Int, IntRange>>>()
+            hits.forEachIndexed { hitIdx, hit ->
+                grouped.getOrPut(hit.paragraphIndex) { mutableListOf() }.add(hitIdx to hit.range)
+            }
+            ReaderSearchState(hits = hits, hitIndicesByParagraph = grouped)
+        }
+    }
+
+    val safeActiveHitIndex = if (searchState.hits.isEmpty()) {
+        0
+    } else {
+        activeHitIndex.coerceIn(0, searchState.hits.lastIndex)
+    }
+
+    LaunchedEffect(searchState.hits, safeActiveHitIndex, searchOpen) {
+        if (searchOpen && searchState.hits.isNotEmpty()) {
+            val hit = searchState.hits[safeActiveHitIndex]
+            // LazyColumn item 0 is the metadata header; paragraphs start at index 1.
+            listState.animateScrollToItem(index = hit.paragraphIndex + 1)
+        }
+    }
+
+    val colors = MaterialTheme.colorScheme
+
+    if (renameOpen) {
+        val trimmedDraft = renameDraft.trim()
+        AlertDialog(
+            onDismissRequest = { renameOpen = false },
+            title = { Text("Rename transcript") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    placeholder = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        renameOpen = false
+                        onRename(transcript, trimmedDraft)
+                    },
+                    enabled = trimmedDraft.isNotEmpty(),
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameOpen = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -109,7 +232,7 @@ fun TranscriptDetailScreen(
                         onDelete(transcript)
                     },
                 ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text("Delete", color = colors.error)
                 }
             },
             dismissButton = {
@@ -129,7 +252,6 @@ fun TranscriptDetailScreen(
                         text = transcript.title,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.SemiBold,
                     )
                 },
                 navigationIcon = {
@@ -141,6 +263,34 @@ fun TranscriptDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            renameDraft = transcript.title
+                            renameOpen = true
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Rename",
+                        )
+                    }
+                    if (transcript.transcriptText.isNotBlank()) {
+                        IconButton(
+                            onClick = {
+                                if (searchOpen) {
+                                    searchOpen = false
+                                    searchQuery = ""
+                                } else {
+                                    searchOpen = true
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = if (searchOpen) "Close search" else "Search",
+                            )
+                        }
+                    }
                     IconButton(onClick = { confirmDelete = true }) {
                         Icon(
                             imageVector = Icons.Filled.Delete,
@@ -151,124 +301,269 @@ fun TranscriptDetailScreen(
             )
         },
         bottomBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard.setPrimaryClip(
-                            ClipData.newPlainText(transcript.title, transcript.transcriptText),
-                        )
-                        scope.launch { snackbarHostState.showSnackbar("Copied to clipboard.") }
-                    },
-                    enabled = transcript.transcriptText.isNotBlank(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Copy")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, transcript.title)
-                            putExtra(Intent.EXTRA_TEXT, transcript.transcriptText)
-                        }
-                        context.startActivity(Intent.createChooser(sendIntent, "Share transcript"))
-                    },
-                    enabled = transcript.transcriptText.isNotBlank(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Share")
-                }
-
-                OutlinedButton(
-                    onClick = { exportLauncher.launch(suggestTxtFilename(transcript.title)) },
-                    enabled = transcript.transcriptText.isNotBlank(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Save .txt")
-                }
-            }
+            BottomAppBar(
+                actions = {
+                    TextButton(
+                        onClick = { fontSizeSp = (fontSizeSp - 2).coerceAtLeast(14) },
+                        enabled = fontSizeSp > 14,
+                    ) {
+                        Text("A-")
+                    }
+                    TextButton(
+                        onClick = { fontSizeSp = (fontSizeSp + 2).coerceAtMost(24) },
+                        enabled = fontSizeSp < 24,
+                    ) {
+                        Text("A+")
+                    }
+                    IconButton(
+                        onClick = {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, transcript.title)
+                                putExtra(Intent.EXTRA_TEXT, transcript.transcriptText)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Share transcript"))
+                        },
+                        enabled = transcript.transcriptText.isNotBlank(),
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = "Share")
+                    }
+                    TextButton(
+                        onClick = { exportLauncher.launch(suggestTxtFilename(transcript.title)) },
+                        enabled = transcript.transcriptText.isNotBlank(),
+                    ) {
+                        Text("Save .txt")
+                    }
+                },
+                floatingActionButton = {
+                    FilledTonalButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText(transcript.title, transcript.transcriptText),
+                            )
+                            scope.launch { snackbarHostState.showSnackbar("Copied to clipboard.") }
+                        },
+                        enabled = transcript.transcriptText.isNotBlank(),
+                    ) {
+                        Text("Copy")
+                    }
+                },
+            )
         },
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(innerPadding),
         ) {
-            Text(
-                text = buildMetadataSummary(transcript, modelDisplayName),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (transcript.errorMessage != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                    ),
+            AnimatedVisibility(visible = searchOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = transcript.errorMessage,
-                        modifier = Modifier.padding(14.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                }
-            }
-
-            if (canRetry) {
-                Button(
-                    onClick = { onRetry(transcript) },
-                    enabled = !isJobRunning,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        if (transcript.completedChunks > 0) {
-                            "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
-                        } else {
-                            "Retry Transcription"
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Find in transcript") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear")
+                                }
+                            }
                         },
                     )
+                    if (searchQuery.isNotBlank()) {
+                        val hitCount = searchState.hits.size
+                        Text(
+                            text = if (hitCount == 0) "0/0" else "${safeActiveHitIndex + 1}/$hitCount",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        IconButton(
+                            onClick = {
+                                if (hitCount > 0) {
+                                    activeHitIndex = if (safeActiveHitIndex == 0) {
+                                        hitCount - 1
+                                    } else {
+                                        safeActiveHitIndex - 1
+                                    }
+                                }
+                            },
+                            enabled = hitCount > 0,
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match")
+                        }
+                        IconButton(
+                            onClick = {
+                                if (hitCount > 0) {
+                                    activeHitIndex = (safeActiveHitIndex + 1) % hitCount
+                                }
+                            },
+                            enabled = hitCount > 0,
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match")
+                        }
+                    }
                 }
             }
 
-            SelectionContainer {
-                Text(
-                    text = transcript.transcriptText.ifBlank { "No transcript text yet." },
-                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                item(key = "meta") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = buildMetadataSummary(transcript, modelDisplayName, wordCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
 
-            Spacer(modifier = Modifier.height(16.dp))
+                        if (transcript.errorMessage != null) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = colors.errorContainer),
+                            ) {
+                                Text(
+                                    text = transcript.errorMessage,
+                                    modifier = Modifier.padding(14.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onErrorContainer,
+                                )
+                            }
+                        }
+
+                        if (canRetry) {
+                            Button(
+                                onClick = { onRetry(transcript) },
+                                enabled = !isJobRunning,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (transcript.completedChunks > 0) {
+                                        "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
+                                    } else {
+                                        "Retry Transcription"
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (transcript.transcriptText.isBlank()) {
+                    item(key = "empty") {
+                        Text(
+                            text = "No transcript text yet.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    itemsIndexed(
+                        items = paragraphs,
+                        key = { index, _ -> "p-$index" },
+                        contentType = { _, _ -> "paragraph" },
+                    ) { index, paragraph ->
+                        val hitEntries = searchState.hitIndicesByParagraph[index]
+                        SelectionContainer {
+                            if (hitEntries.isNullOrEmpty()) {
+                                Text(
+                                    text = paragraph,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp * 1.6f).sp,
+                                    ),
+                                    color = colors.onBackground,
+                                )
+                            } else {
+                                val highlighted = remember(
+                                    paragraph,
+                                    hitEntries,
+                                    safeActiveHitIndex,
+                                    colors.primary,
+                                    colors.onPrimary,
+                                    colors.primaryContainer,
+                                    colors.onPrimaryContainer,
+                                ) {
+                                    buildAnnotatedString {
+                                        append(paragraph)
+                                        val normalStyle = SpanStyle(
+                                            background = colors.primaryContainer,
+                                            color = colors.onPrimaryContainer,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        val activeStyle = SpanStyle(
+                                            background = colors.primary,
+                                            color = colors.onPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        for ((hitIdx, range) in hitEntries) {
+                                            addStyle(
+                                                if (hitIdx == safeActiveHitIndex) activeStyle else normalStyle,
+                                                range.first,
+                                                range.last + 1,
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = highlighted,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp * 1.6f).sp,
+                                    ),
+                                    color = colors.onBackground,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "bottom-space") { Spacer(modifier = Modifier.height(16.dp)) }
+            }
         }
     }
 }
 
-private fun buildMetadataSummary(entity: TranscriptEntity, modelDisplayName: String): String {
+private fun buildMetadataSummary(
+    entity: TranscriptEntity,
+    modelDisplayName: String,
+    wordCount: Int,
+): String {
     val parts = mutableListOf<String>()
     if (entity.durationSeconds > 0.0) {
         parts += formatDuration(entity.durationSeconds)
     }
     parts += modelDisplayName
-    parts += when (entity.status) {
-        JobStatus.COMPLETED.name -> "Complete"
-        JobStatus.RUNNING.name -> "Running (${entity.completedChunks}/${entity.totalChunks})"
-        JobStatus.PARTIAL.name -> "Partial (${entity.completedChunks}/${entity.totalChunks})"
-        JobStatus.CANCELLED.name -> "Cancelled"
-        else -> "Failed"
+    if (wordCount > 0) {
+        val formatted = NumberFormat.getIntegerInstance(Locale.getDefault()).format(wordCount)
+        parts += if (wordCount == 1) "1 word" else "$formatted words"
     }
-    entity.totalCost?.let { parts += String.format("$%.4f", it) }
+    if (entity.status != JobStatus.COMPLETED.name) {
+        parts += when (entity.status) {
+            JobStatus.RUNNING.name -> "Running (${entity.completedChunks}/${entity.totalChunks})"
+            JobStatus.PARTIAL.name -> "Partial (${entity.completedChunks}/${entity.totalChunks})"
+            JobStatus.CANCELLED.name -> "Cancelled"
+            else -> "Failed"
+        }
+    }
+    entity.totalCost?.let { parts += formatCost(it) }
     return parts.joinToString(" · ")
 }
 
@@ -276,16 +571,4 @@ private fun suggestTxtFilename(title: String): String {
     val withoutExtension = title.substringBeforeLast('.', missingDelimiterValue = title)
     val sanitized = withoutExtension.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "transcript" }
     return "$sanitized.txt"
-}
-
-internal fun formatDuration(seconds: Double): String {
-    val totalSeconds = seconds.toLong().coerceAtLeast(0L)
-    val hours = totalSeconds / 3600L
-    val minutes = (totalSeconds % 3600L) / 60L
-    val secs = totalSeconds % 60L
-    return if (hours > 0L) {
-        String.format("%d:%02d:%02d", hours, minutes, secs)
-    } else {
-        String.format("%d:%02d", minutes, secs)
-    }
 }
