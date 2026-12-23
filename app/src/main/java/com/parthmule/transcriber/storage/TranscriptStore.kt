@@ -31,9 +31,20 @@ interface TranscriptStore {
     }
     fun observeTranscript(id: String): Flow<TranscriptEntity?>
     suspend fun getTranscript(id: String): TranscriptEntity?
+    suspend fun getTranscriptsByIds(ids: List<String>): List<TranscriptEntity> =
+        ids.mapNotNull { getTranscript(it) }.sortedByDescending { it.createdAtMillis }
     suspend fun upsertTranscript(entity: TranscriptEntity)
     suspend fun deleteTranscript(id: String)
+    suspend fun deleteTranscripts(ids: List<String>): List<String> {
+        val paths = mutableListOf<String>()
+        for (id in ids) {
+            getTranscript(id)?.cachedAudioPath?.let { paths += it }
+            deleteTranscript(id)
+        }
+        return paths
+    }
     suspend fun getCompletedChunks(jobId: String): List<TranscriptChunkEntity>
+    suspend fun deleteChunks(jobId: String) {}
     suspend fun saveChunk(jobId: String, chunkIndex: Int, text: String, cost: Double?)
 }
 
@@ -64,12 +75,26 @@ class RoomTranscriptStore(
 
     override suspend fun getTranscript(id: String): TranscriptEntity? = dao.getById(id)
 
+    override suspend fun getTranscriptsByIds(ids: List<String>): List<TranscriptEntity> {
+        if (ids.isEmpty()) return emptyList()
+        return dao.getByIds(ids)
+    }
+
     override suspend fun upsertTranscript(entity: TranscriptEntity) = dao.upsertTranscript(entity)
 
     override suspend fun deleteTranscript(id: String) = dao.deleteById(id)
 
+    override suspend fun deleteTranscripts(ids: List<String>): List<String> {
+        if (ids.isEmpty()) return emptyList()
+        val paths = dao.getAudioPathsByIds(ids)
+        dao.deleteByIds(ids)
+        return paths
+    }
+
     override suspend fun getCompletedChunks(jobId: String): List<TranscriptChunkEntity> =
         dao.getChunks(jobId)
+
+    override suspend fun deleteChunks(jobId: String) = dao.deleteChunks(jobId)
 
     override suspend fun saveChunk(jobId: String, chunkIndex: Int, text: String, cost: Double?) {
         dao.upsertChunk(

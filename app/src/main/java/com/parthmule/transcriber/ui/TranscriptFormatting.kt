@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.ui
 
+import com.parthmule.transcriber.storage.TranscriptEntity
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -164,4 +165,12 @@ internal fun findSearchMatchRanges(
         startIndex = found + needle.length
     }
     return matches
+}
+
+internal fun formatBatchShareText(items: List<TranscriptEntity>): String {
+    return items
+        .filter { it.transcriptText.isNotBlank() }
+        .joinToString(separator = "\n\n---\n\n") { entity ->
+            "${entity.title}\n\n${entity.transcriptText.trim()}"
+        }
 }

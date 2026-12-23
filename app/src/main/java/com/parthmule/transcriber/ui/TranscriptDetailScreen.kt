@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -58,7 +60,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -88,14 +92,17 @@ fun TranscriptDetailScreen(
     onBack: () -> Unit,
     onRename: (TranscriptEntity, String) -> Unit,
     onRetry: (TranscriptEntity) -> Unit,
+    onRetranscribe: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
 
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmRetranscribe by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf(transcript.title) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -223,6 +230,31 @@ fun TranscriptDetailScreen(
         )
     }
 
+    if (confirmRetranscribe) {
+        AlertDialog(
+            onDismissRequest = { confirmRetranscribe = false },
+            title = { Text("Re-transcribe audio?") },
+            text = {
+                Text("This replaces the current transcript text using your currently selected model in Settings.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRetranscribe = false
+                        onRetranscribe(transcript)
+                    },
+                ) {
+                    Text("Re-transcribe")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRetranscribe = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -255,6 +287,10 @@ fun TranscriptDetailScreen(
                         text = transcript.title,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable {
+                            renameDraft = transcript.title
+                            renameOpen = true
+                        },
                     )
                 },
                 navigationIcon = {
@@ -341,6 +377,7 @@ fun TranscriptDetailScreen(
                 floatingActionButton = {
                     FilledTonalButton(
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             clipboard.setPrimaryClip(
                                 ClipData.newPlainText(transcript.title, transcript.transcriptText),
@@ -358,7 +395,8 @@ fun TranscriptDetailScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .imePadding(),
         ) {
             AnimatedVisibility(visible = searchOpen) {
                 Row(
@@ -453,6 +491,16 @@ fun TranscriptDetailScreen(
 
                         if (cachedAudioFile != null) {
                             AudioPlayerCard(audioFile = cachedAudioFile)
+                        }
+
+                        if (cachedAudioFile != null && transcript.status == JobStatus.COMPLETED.name) {
+                            TextButton(
+                                onClick = { confirmRetranscribe = true },
+                                enabled = !isJobRunning,
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                Text("Re-transcribe with current model")
+                            }
                         }
 
                         if (canRetry) {

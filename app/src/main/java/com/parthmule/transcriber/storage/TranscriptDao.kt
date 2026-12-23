@@ -43,14 +43,26 @@ interface TranscriptDao {
     @Query("SELECT * FROM transcripts WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): TranscriptEntity?
 
+    @Query("SELECT * FROM transcripts WHERE id IN (:ids) ORDER BY createdAtMillis DESC")
+    suspend fun getByIds(ids: List<String>): List<TranscriptEntity>
+
+    @Query("SELECT cachedAudioPath FROM transcripts WHERE id IN (:ids) AND cachedAudioPath IS NOT NULL")
+    suspend fun getAudioPathsByIds(ids: List<String>): List<String>
+
     @Upsert
     suspend fun upsertTranscript(entity: TranscriptEntity)
 
     @Query("DELETE FROM transcripts WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    @Query("DELETE FROM transcripts WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
     @Query("SELECT * FROM transcript_chunks WHERE jobId = :jobId ORDER BY chunkIndex ASC")
     suspend fun getChunks(jobId: String): List<TranscriptChunkEntity>
+
+    @Query("DELETE FROM transcript_chunks WHERE jobId = :jobId")
+    suspend fun deleteChunks(jobId: String)
 
     @Upsert
     suspend fun upsertChunk(chunk: TranscriptChunkEntity)
