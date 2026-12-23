@@ -10,10 +10,22 @@ import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscriptFormattingTest {
+
+    @Test
+    fun canTranscribeFromScratch_coversFinishedAndInterruptedJobsWithSavedParts() {
+        assertTrue(canTranscribeFromScratch(JobStatus.COMPLETED.name, completedChunks = 2))
+        for (status in listOf(JobStatus.PARTIAL, JobStatus.CANCELLED, JobStatus.FAILED)) {
+            assertTrue("$status", canTranscribeFromScratch(status.name, completedChunks = 1))
+            assertFalse("$status", canTranscribeFromScratch(status.name, completedChunks = 0))
+        }
+        assertFalse(canTranscribeFromScratch(JobStatus.RUNNING.name, completedChunks = 1))
+        assertFalse(canTranscribeFromScratch(JobStatus.RECORDED.name, completedChunks = 0))
+    }
 
     @Test
     fun splitIntoDisplayParagraphs_preservesBlankAndShortInputs() {

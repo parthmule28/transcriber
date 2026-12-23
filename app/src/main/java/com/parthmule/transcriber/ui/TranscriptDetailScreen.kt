@@ -235,7 +235,7 @@ fun TranscriptDetailScreen(
             onDismissRequest = { confirmRetranscribe = false },
             title = { Text("Re-transcribe audio?") },
             text = {
-                Text("This replaces the current transcript text using your currently selected model in Settings.")
+                Text("This replaces the current text. Every part is transcribed and billed again using the model and language selected in Settings.")
             },
             confirmButton = {
                 TextButton(
@@ -493,16 +493,6 @@ fun TranscriptDetailScreen(
                             AudioPlayerCard(audioFile = cachedAudioFile)
                         }
 
-                        if (cachedAudioFile != null && transcript.status == JobStatus.COMPLETED.name) {
-                            TextButton(
-                                onClick = { confirmRetranscribe = true },
-                                enabled = !isJobRunning,
-                                contentPadding = PaddingValues(0.dp),
-                            ) {
-                                Text("Re-transcribe with current model")
-                            }
-                        }
-
                         if (canRetry) {
                             Button(
                                 onClick = { onRetry(transcript) },
@@ -519,6 +509,18 @@ fun TranscriptDetailScreen(
                                             "Retry Transcription"
                                     },
                                 )
+                            }
+                        }
+
+                        if (cachedAudioFile != null &&
+                            canTranscribeFromScratch(transcript.status, transcript.completedChunks)
+                        ) {
+                            TextButton(
+                                onClick = { confirmRetranscribe = true },
+                                enabled = !isJobRunning,
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                Text(if (canRetry) "Start over with current settings" else "Re-transcribe with current settings")
                             }
                         }
                     }

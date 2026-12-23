@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.ui
 
+import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -173,4 +174,14 @@ internal fun formatBatchShareText(items: List<TranscriptEntity>): String {
         .joinToString(separator = "\n\n---\n\n") { entity ->
             "${entity.title}\n\n${entity.transcriptText.trim()}"
         }
+}
+
+/**
+ * Whether to offer discarding saved parts and transcribing again. Interrupted jobs need this
+ * because Resume keeps finished parts, including any made with the wrong language or model.
+ */
+internal fun canTranscribeFromScratch(status: String, completedChunks: Int): Boolean = when (status) {
+    JobStatus.COMPLETED.name -> true
+    JobStatus.PARTIAL.name, JobStatus.CANCELLED.name, JobStatus.FAILED.name -> completedChunks > 0
+    else -> false
 }
