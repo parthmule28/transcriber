@@ -33,7 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.MutableCreationExtras
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -61,6 +63,7 @@ import com.parthmule.transcriber.storage.TranscriptDatabase
 import com.parthmule.transcriber.storage.TranscriptSummary
 import com.parthmule.transcriber.storage.copyImportedAudio
 import com.parthmule.transcriber.ui.HomeScreen
+import com.parthmule.transcriber.ui.SelectedAudio
 import com.parthmule.transcriber.ui.SettingsScreen
 import com.parthmule.transcriber.ui.TranscriptDetailScreen
 import com.parthmule.transcriber.ui.TranscriptDraft
@@ -83,14 +86,24 @@ private sealed interface Screen {
 }
 
 class MainActivity : ComponentActivity() {
-    private val selectedAudioUri = mutableStateOf<Uri?>(null)
+    private val selectedAudio: SelectedAudio by viewModels(
+        extrasProducer = {
+            // By default the sharing app's intent extras would be read into our saved state, and
+            // one this app cannot unpack would crash it.
+            MutableCreationExtras(defaultViewModelCreationExtras).apply { set(DEFAULT_ARGS_KEY, Bundle()) }
+        },
+    )
     private val sharedAudioArrived = mutableStateOf(false)
     private val transcriptDraft: TranscriptDraft by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        selectedAudioUri.value = extractSharedAudioUri(intent)
+        selectedAudio.onLaunch(
+            sharedUri = extractSharedAudioUri(intent)?.toString(),
+            isRestored = savedInstanceState != null,
+            isFromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
+        )
 
         val apiKeyStore = ApiKeyStore(
             prefs = SharedPreferencesKeyValueStore(this),
@@ -201,6 +214,7 @@ class MainActivity : ComponentActivity() {
                         transcriptStore.searchSummaries(homeSearchQuery)
                     }
                 }.collectAsStateWithLifecycle(initialValue = emptyList())
+                val selectedAudioUri by selectedAudio.uri.collectAsStateWithLifecycle()
                 val activeJob by TranscriptionServiceState.activeJob.collectAsStateWithLifecycle()
                 val activeRecordingId by remember {
                     RecordingServiceState.activeRecording
@@ -546,7 +560,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     Screen.Home -> HomeScreen(
-                        sharedAudioUri = selectedAudioUri.value,
+                        sharedAudioUri = remember(selectedAudioUri) { selectedAudioUri?.let(Uri::parse) },
                         hasApiKey = hasApiKey,
                         zdrAcknowledged = zdrAcknowledged,
                         activeJob = activeJob,
@@ -563,11 +577,11 @@ class MainActivity : ComponentActivity() {
                         onShareSelected = { ids -> shareMultipleTranscripts(ids) },
                         onAudioSelected = { uri ->
                             statusError = null
-                            selectedAudioUri.value = uri
+                            selectedAudio.select(uri.toString())
                         },
                         onClearSelectedAudio = {
                             statusError = null
-                            selectedAudioUri.value = null
+                            selectedAudio.select(null)
                         },
                         onStartTranscription = { uri, title ->
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -589,7 +603,7 @@ class MainActivity : ComponentActivity() {
                                     statusError = "Could not read the selected audio file. Please try again."
                                 } else {
                                     val jobId = copiedFile.nameWithoutExtension
-                                    selectedAudioUri.value = null
+                                    selectedAudio.select(null)
                                     TranscriptionService.start(
                                         context = this@MainActivity,
                                         jobId = jobId,
@@ -626,7 +640,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractSharedAudioUri(intent)?.let { uri ->
-            selectedAudioUri.value = uri
+            selectedAudio.select(uri.toString())
             // Never leave an unsaved edit; the shared file then waits on Home.
             sharedAudioArrived.value = !transcriptDraft.isEditing
         }
