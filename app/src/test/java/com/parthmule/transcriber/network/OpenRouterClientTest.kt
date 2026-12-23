@@ -68,6 +68,41 @@ class OpenRouterClientTest {
     }
 
     @Test
+    fun transcribeChunk_omitsLanguagePartByDefault() = runTest {
+        server.enqueue(MockResponse().setBody("""{"text":"Hello"}"""))
+
+        client.transcribeChunk(
+            apiKey = "sk-or-v1-test",
+            audioFile = tempAudio,
+            mimeType = "audio/mp4",
+            model = "openai/whisper-large-v3-turbo",
+        )
+
+        val body = server.takeRequest().body.readUtf8()
+        assertFalse(body.contains("name=\"language\""))
+        assertTrue(body.contains("""{"zdr":true,"data_collection":"deny","sort":"price"}"""))
+    }
+
+    @Test
+    fun transcribeChunk_sendsSelectedLanguageCode() = runTest {
+        server.enqueue(MockResponse().setBody("""{"text":"Namaste"}"""))
+
+        client.transcribeChunk(
+            apiKey = "sk-or-v1-test",
+            audioFile = tempAudio,
+            mimeType = "audio/mp4",
+            model = "openai/whisper-large-v3-turbo",
+            language = "hi",
+        )
+
+        val languagePart = server.takeRequest().body.readUtf8()
+            .substringAfter("name=\"language\"")
+            .substringAfter("\r\n\r\n")
+            .substringBefore("\r\n")
+        assertEquals("hi", languagePart)
+    }
+
+    @Test
     fun checkKey_parsesLabelBudgetUsageAndZdrFlag() = runTest {
         server.enqueue(
             MockResponse()

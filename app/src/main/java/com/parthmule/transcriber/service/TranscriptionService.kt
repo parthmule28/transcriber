@@ -133,6 +133,7 @@ class TranscriptionService : Service() {
                 )
                 val apiKey = apiKeyStore.loadKey()
                 val modelId = apiKeyStore.selectedModelId()
+                val language = apiKeyStore.selectedLanguageCode()
                 if (apiKey == null) {
                     stopForegroundAndSelf()
                     return START_NOT_STICKY
@@ -155,6 +156,7 @@ class TranscriptionService : Service() {
                             audioFile = audioFile,
                             apiKey = apiKey,
                             modelId = modelId,
+                            language = language,
                         ) { state ->
                             TranscriptionServiceState.update(state)
                             updateNotification(

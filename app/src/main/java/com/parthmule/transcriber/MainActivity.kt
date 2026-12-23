@@ -40,6 +40,8 @@ import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
 import com.parthmule.transcriber.network.OpenRouterClient
+import com.parthmule.transcriber.network.UpdateCheckResult
+import com.parthmule.transcriber.network.UpdateChecker
 import com.parthmule.transcriber.service.RecordingService
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.service.TranscriptionService
@@ -83,6 +85,7 @@ class MainActivity : ComponentActivity() {
             cipher = AndroidKeystoreCipher(),
         )
         val openRouterClient = OpenRouterClient()
+        val updateChecker = UpdateChecker()
         val transcriptStore = RoomTranscriptStore(
             TranscriptDatabase.getInstance(this).transcriptDao(),
         )
@@ -119,6 +122,9 @@ class MainActivity : ComponentActivity() {
                 }
                 var hasApiKey by remember { mutableStateOf(apiKeyStore.hasStoredKeyCiphertext()) }
                 var zdrAcknowledged by remember { mutableStateOf(apiKeyStore.isZdrAcknowledged()) }
+                var availableUpdate by remember {
+                    mutableStateOf(apiKeyStore.availableUpdate(BuildConfig.VERSION_NAME))
+                }
                 var isStartingJob by remember { mutableStateOf(false) }
                 var statusError by remember { mutableStateOf<String?>(null) }
                 var homeSearchQuery by rememberSaveable { mutableStateOf("") }
@@ -227,6 +233,26 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+                }
+
+                suspend fun checkForUpdates(): UpdateCheckResult {
+                    val result = updateChecker.refresh(
+                        store = apiKeyStore,
+                        installedVersion = BuildConfig.VERSION_NAME,
+                        nowMillis = System.currentTimeMillis(),
+                    )
+                    when (result) {
+                        is UpdateCheckResult.Available -> availableUpdate = result.release
+                        UpdateCheckResult.UpToDate -> availableUpdate = null
+                        UpdateCheckResult.Failed -> Unit
+                    }
+                    return result
+                }
+
+                LaunchedEffect(Unit) {
+                    if (apiKeyStore.isUpdateCheckDue(System.currentTimeMillis())) {
+                        checkForUpdates()
                     }
                 }
 
@@ -397,6 +423,8 @@ class MainActivity : ComponentActivity() {
                     Screen.Settings -> SettingsScreen(
                         apiKeyStore = apiKeyStore,
                         apiClient = openRouterClient,
+                        availableUpdate = availableUpdate,
+                        onCheckForUpdates = { checkForUpdates() },
                         onBack = {
                             refreshSettingsState()
                             navigateTo(Screen.Home)
@@ -486,6 +514,7 @@ class MainActivity : ComponentActivity() {
                         snackbarHostState = homeSnackbarHostState,
                         searchQuery = homeSearchQuery,
                         isStartingJob = isStartingJob,
+                        updateAvailable = availableUpdate != null,
                         statusError = statusError,
                         onSearchQueryChange = { homeSearchQuery = it },
                         onDeleteSelected = { ids -> deleteWithUndo(ids) },

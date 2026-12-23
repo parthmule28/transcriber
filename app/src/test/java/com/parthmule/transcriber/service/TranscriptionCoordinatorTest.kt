@@ -43,6 +43,7 @@ private class RecordingTranscriptionApi(
     private val handler: suspend (index: Int) -> ChunkTranscriptionResult,
 ) : TranscriptionApi {
     val requestedIndices = CopyOnWriteArrayList<Int>()
+    val requestedLanguages = CopyOnWriteArrayList<String?>()
 
     override suspend fun checkKey(apiKey: String): KeyStatus = KeyStatus("k", 5.0, 0.0, true)
 
@@ -58,6 +59,7 @@ private class RecordingTranscriptionApi(
     ): ChunkTranscriptionResult {
         val index = audioFile.name.removePrefix("chunk_").removeSuffix(".m4a").toInt()
         requestedIndices += index
+        requestedLanguages += language
         return handler(index)
     }
 }
@@ -103,6 +105,43 @@ class TranscriptionCoordinatorTest {
             assertNull(result.cachedAudioPath)
             assertFalse(cachedAudio.exists())
             assertEquals(2, store.getCompletedChunks("job-1").size)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun selectedLanguage_isAppliedToEveryChunk() = runTest {
+        assertEquals(listOf("hi", "hi"), languagesSentForTwoChunkJob { coordinator, audio ->
+            coordinator.runJob("job-hi", "Call", audio, "sk-or-v1-test", "openai/whisper-large-v3-turbo", language = "hi")
+        })
+    }
+
+    @Test
+    fun language_defaultsToAutoDetectForEveryChunk() = runTest {
+        assertEquals(listOf(null, null), languagesSentForTwoChunkJob { coordinator, audio ->
+            coordinator.runJob("job-auto", "Call", audio, "sk-or-v1-test", "openai/whisper-large-v3-turbo")
+        })
+    }
+
+    private suspend fun languagesSentForTwoChunkJob(
+        run: suspend (TranscriptionCoordinator, File) -> Unit,
+    ): List<String?> {
+        val tempRoot = Files.createTempDirectory("coord_lang_").toFile()
+        try {
+            val audio = File(tempRoot, "source.audio").apply { writeText("audio") }
+            val api = RecordingTranscriptionApi { index ->
+                ChunkTranscriptionResult("Part $index.", TranscriptionUsage(260.0, 0.001), "g$index")
+            }
+            val coordinator = TranscriptionCoordinator(
+                store = InMemoryTranscriptStore(),
+                api = api,
+                audioPreparer = FakeAudioPreparer(durationSeconds = 560.0),
+                tempRootDir = File(tempRoot, "chunks"),
+                delayFn = {},
+            )
+            run(coordinator, audio)
+            return api.requestedLanguages.toList()
         } finally {
             tempRoot.deleteRecursively()
         }

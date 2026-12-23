@@ -36,7 +36,7 @@ interface TranscriptionApi {
         audioFile: File,
         mimeType: String,
         model: String,
-        language: String? = "en",
+        language: String? = null,
     ): ChunkTranscriptionResult
 }
 

@@ -82,7 +82,7 @@ class TranscriptionCoordinator(
         audioFile: File,
         apiKey: String,
         modelId: String,
-        language: String? = "en",
+        language: String? = null,
         onProgress: (ActiveJobState) -> Unit = {},
     ): TranscriptEntity {
         val existingEntity = store.getTranscript(jobId)
