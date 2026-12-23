@@ -13,10 +13,26 @@ import java.nio.file.Files
 import java.util.Calendar
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecordingStateTest {
+
+    @Test
+    fun clearActive_leavesANewerRecordingAlone() {
+        val newer = ActiveRecordingState(recordingId = "new", elapsedMillis = 0L, isPaused = false)
+        try {
+            RecordingServiceState.updateActive(newer)
+            RecordingServiceState.clearActive("old")
+            assertEquals(newer, RecordingServiceState.activeRecording.value)
+
+            RecordingServiceState.clearActive("new")
+            assertNull(RecordingServiceState.activeRecording.value)
+        } finally {
+            RecordingServiceState.updateActive(null)
+        }
+    }
 
     @Test
     fun normalizeAmplitude_clampsAndCurvesSpeechLevels() {
