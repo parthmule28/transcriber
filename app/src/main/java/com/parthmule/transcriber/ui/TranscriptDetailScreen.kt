@@ -128,9 +128,12 @@ fun TranscriptDetailScreen(
         CuratedSttModels.ALL.firstOrNull { it.id == transcript.modelId }?.displayName
             ?: transcript.modelId
     }
+    val cachedAudioFile = remember(transcript.cachedAudioPath) {
+        transcript.cachedAudioPath?.let(::File)?.takeIf { it.isFile }
+    }
     val canRetry = transcript.status != JobStatus.COMPLETED.name &&
         transcript.status != JobStatus.RUNNING.name &&
-        transcript.cachedAudioPath?.let { File(it).isFile } == true
+        cachedAudioFile != null
 
     val paragraphs by produceState(
         initialValue = emptyList<String>(),
@@ -448,6 +451,10 @@ fun TranscriptDetailScreen(
                             }
                         }
 
+                        if (cachedAudioFile != null) {
+                            AudioPlayerCard(audioFile = cachedAudioFile)
+                        }
+
                         if (canRetry) {
                             Button(
                                 onClick = { onRetry(transcript) },
@@ -455,10 +462,13 @@ fun TranscriptDetailScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    if (transcript.completedChunks > 0) {
-                                        "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
-                                    } else {
-                                        "Retry Transcription"
+                                    when {
+                                        transcript.status == JobStatus.RECORDED.name ->
+                                            "Transcribe now"
+                                        transcript.completedChunks > 0 ->
+                                            "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
+                                        else ->
+                                            "Retry Transcription"
                                     },
                                 )
                             }
@@ -557,6 +567,7 @@ private fun buildMetadataSummary(
     }
     if (entity.status != JobStatus.COMPLETED.name) {
         parts += when (entity.status) {
+            JobStatus.RECORDED.name -> "Saved"
             JobStatus.RUNNING.name -> "Running (${entity.completedChunks}/${entity.totalChunks})"
             JobStatus.PARTIAL.name -> "Partial (${entity.completedChunks}/${entity.totalChunks})"
             JobStatus.CANCELLED.name -> "Cancelled"
