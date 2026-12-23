@@ -58,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -73,6 +74,10 @@ object RecordingServiceState {
 
     internal fun updateActive(state: ActiveRecordingState?) {
         _activeRecording.value = state
+    }
+
+    internal fun clearActive(recordingId: String) {
+        _activeRecording.update { it?.takeUnless { active -> active.recordingId == recordingId } }
     }
 
     internal fun setFinished(finished: FinishedRecording) {
@@ -104,7 +109,7 @@ class RecordingService : Service() {
     // Standard MediaRecorder state
     private var mediaRecorder: MediaRecorder? = null
     private var outputFile: File? = null
-    private var recordingId: String? = null
+    @Volatile private var recordingId: String? = null
     private var startedAtWallMillis: Long = 0L
     private var accumulatedMillis: Long = 0L
     private var segmentStartElapsed: Long = 0L
@@ -157,10 +162,10 @@ class RecordingService : Service() {
     }
 
     override fun onDestroy() {
-        liveDiscardRequested.set(true)
+        // Not a discard: the cancelled capture job still saves what was recorded.
         liveCaptureRunning.set(false)
-        liveCaptureJob?.cancel()
         liveUploadJob?.cancel()
+        liveCaptureJob?.cancel()
         cleanupRecorder(deleteFile = false)
         tickerJob?.cancel()
         RecordingServiceState.updateActive(null)
@@ -340,23 +345,22 @@ class RecordingService : Service() {
             val store = RoomTranscriptStore(
                 TranscriptDatabase.getInstance(this@RecordingService).transcriptDao(),
             )
-            store.upsertTranscript(
-                TranscriptEntity(
-                    id = id,
-                    title = title,
-                    cachedAudioPath = fullWavFile.absolutePath,
-                    durationSeconds = 0.0,
-                    modelId = modelId,
-                    status = JobStatus.RUNNING.name,
-                    completedChunks = 0,
-                    totalChunks = 0,
-                    transcriptText = "",
-                    totalCost = null,
-                    errorMessage = null,
-                    createdAtMillis = startedAtWallMillis,
-                    updatedAtMillis = startedAtWallMillis,
-                ),
+            val session = TranscriptEntity(
+                id = id,
+                title = title,
+                cachedAudioPath = fullWavFile.absolutePath,
+                durationSeconds = 0.0,
+                modelId = modelId,
+                status = JobStatus.RUNNING.name,
+                completedChunks = 0,
+                totalChunks = 0,
+                transcriptText = "",
+                totalCost = null,
+                errorMessage = null,
+                createdAtMillis = startedAtWallMillis,
+                updatedAtMillis = startedAtWallMillis,
             )
+            store.upsertTranscript(session)
 
             requestAudioFocus()
             acquireWakeLock()
@@ -364,7 +368,6 @@ class RecordingService : Service() {
             val uploadChannel = Channel<Pair<Int, File>>(Channel.UNLIMITED)
             val completedTexts = ConcurrentHashMap<Int, String>()
             val completedCosts = ConcurrentHashMap<Int, Double?>()
-            val failedSegments = AtomicInteger(0)
             val missingCost = AtomicBoolean(false)
             val api = OpenRouterClient()
             var fatalAuthError: String? = null
@@ -439,7 +442,6 @@ class RecordingService : Service() {
                                     attempt += 1
                                     delay(min(waitMs.coerceAtLeast(500L), 5_000L))
                                 } else {
-                                    failedSegments.incrementAndGet()
                                     if (error is OpenRouterException.InvalidKey ||
                                         error is OpenRouterException.Forbidden ||
                                         error is OpenRouterException.InsufficientCredits
@@ -521,69 +523,50 @@ class RecordingService : Service() {
                     }
                 }
                 uploadChannel.close()
-                if (!liveDiscardRequested.get()) {
-                    liveUploadJob?.join()
-                    val finalElapsedMillis = currentElapsedMillis()
-                    val durationSeconds = runCatching {
-                        AudioChunkExtractor(this@RecordingService).probeDurationSeconds(Uri.fromFile(fullWavFile))
-                    }.getOrElse {
-                        (finalElapsedMillis / 1000.0).coerceAtLeast(0.1)
-                    }
-                    val assembled = TranscriptAssembler.assemble(completedTexts)
-                    val doneCount = completedTexts.size
-                    val failCount = failedSegments.get()
-                    val finalStatus = when {
-                        doneCount > 0 && failCount == 0 -> JobStatus.COMPLETED.name
-                        doneCount > 0 -> JobStatus.PARTIAL.name
-                        else -> JobStatus.RECORDED.name
-                    }
-                    val totalCost = if (finalStatus == JobStatus.COMPLETED.name && !missingCost.get()) {
-                        completedCosts.values.filterNotNull().sum()
-                    } else {
-                        null
-                    }
-                    val errorMsg = fatalAuthError ?: if (failCount > 0) {
-                        "Some live segments could not upload. Audio is saved safely — tap Transcribe full recording to redo it from the audio."
-                    } else {
-                        null
-                    }
-                    val totalSegments = doneCount + failCount
-                    store.upsertTranscript(
-                        TranscriptEntity(
-                            id = id,
-                            title = title,
-                            cachedAudioPath = fullWavFile.absolutePath,
-                            durationSeconds = durationSeconds,
-                            modelId = modelId,
-                            status = finalStatus,
-                            completedChunks = doneCount,
-                            totalChunks = totalSegments,
-                            transcriptText = assembled,
-                            totalCost = totalCost,
-                            errorMessage = errorMsg,
-                            createdAtMillis = startedAtWallMillis,
-                            updatedAtMillis = System.currentTimeMillis(),
-                        ),
+                val finished = try {
+                    finishLiveRecording(
+                        store = store,
+                        session = session,
+                        audioFile = fullWavFile,
+                        segmentDir = segDir,
+                        uploads = liveUploadJob,
+                        isDiscarded = liveDiscardRequested::get,
+                        results = {
+                            LiveSegmentResults(
+                                texts = completedTexts,
+                                totalSegments = nextSegmentIndex,
+                                totalCost = if (missingCost.get()) null else completedCosts.values.filterNotNull().sum(),
+                                fatalError = fatalAuthError,
+                            )
+                        },
+                        probeDurationSeconds = {
+                            runCatching {
+                                AudioChunkExtractor(this@RecordingService)
+                                    .probeDurationSeconds(Uri.fromFile(fullWavFile))
+                            }.getOrElse {
+                                (currentElapsedMillis() / 1000.0).coerceAtLeast(0.1)
+                            }
+                        },
                     )
-                    segDir.deleteRecursively()
-                    RecordingServiceState.setFinished(
-                        FinishedRecording(
-                            jobId = id,
-                            title = title,
-                            audioPath = fullWavFile.absolutePath,
-                            durationSeconds = durationSeconds,
-                            alreadyTranscribed = doneCount > 0,
-                        ),
+                } catch (_: Exception) {
+                    // The row is still RUNNING, so the next app start recovers it.
+                    RecordingServiceState.setError(
+                        "Could not finish saving this recording. Its audio is kept; restart the app to recover it.",
                     )
-                } else {
-                    fullWavFile.delete()
-                    segDir.deleteRecursively()
-                    runCatching { store.deleteTranscript(id) }
+                    null
                 }
+                if (finished != null) RecordingServiceState.setFinished(finished)
                 releaseWakeLock()
                 abandonAudioFocus()
-                resetLiveState()
-                stopForegroundAndSelf()
+                // Cleared by onDestroy. A new service may be recording by now, so leave its state alone.
+                if (recordingId == id) {
+                    resetLiveState()
+                    stopForegroundAndSelf()
+                } else {
+                    // The last update may have landed after onDestroy removed these.
+                    RecordingServiceState.clearActive(id)
+                    getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+                }
             }
         }
     }
@@ -641,8 +624,8 @@ class RecordingService : Service() {
     private fun discardLiveRecording() {
         liveDiscardRequested.set(true)
         liveCaptureRunning.set(false)
+        // The capture job sees the flag and cleans up. Cancelling it during startup would skip that.
         liveUploadJob?.cancel()
-        liveCaptureJob?.cancel()
         RecordingServiceState.updateActive(null)
     }
 
