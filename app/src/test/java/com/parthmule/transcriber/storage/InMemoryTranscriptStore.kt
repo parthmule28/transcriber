@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.storage
 
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -13,6 +14,17 @@ class InMemoryTranscriptStore : TranscriptStore {
     private val mutex = Mutex()
     private val transcripts = MutableStateFlow<Map<String, TranscriptEntity>>(emptyMap())
     private val chunks = mutableMapOf<String, MutableMap<Int, TranscriptChunkEntity>>()
+
+    private val segments = MutableStateFlow<Map<String, List<TranscriptSegmentData>>>(emptyMap())
+
+    override fun observeSegments(jobId: String): Flow<List<TranscriptSegmentData>> =
+        segments.map { it[jobId].orEmpty() }
+
+    override suspend fun getSegments(jobId: String): List<TranscriptSegmentData> = segments.value[jobId].orEmpty()
+
+    override suspend fun replaceSegments(jobId: String, segments: List<TranscriptSegmentData>) {
+        mutex.withLock { this.segments.value += jobId to segments }
+    }
 
     override fun observeTranscripts(): Flow<List<TranscriptEntity>> =
         transcripts.map { map -> map.values.sortedByDescending { it.createdAtMillis } }
@@ -33,6 +45,7 @@ class InMemoryTranscriptStore : TranscriptStore {
         mutex.withLock {
             transcripts.value = transcripts.value - id
             chunks.remove(id)
+            segments.value -= id
         }
     }
 
@@ -42,7 +55,10 @@ class InMemoryTranscriptStore : TranscriptStore {
         }
 
     override suspend fun deleteChunks(jobId: String) {
-        mutex.withLock { chunks.remove(jobId) }
+        mutex.withLock {
+            chunks.remove(jobId)
+            segments.value -= jobId
+        }
     }
 
     override suspend fun saveChunk(jobId: String, chunkIndex: Int, text: String, cost: Double?) {

@@ -1,7 +1,9 @@
 package com.parthmule.transcriber.storage
 
 import androidx.room.Dao
+import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -95,6 +97,35 @@ interface TranscriptDao {
 
     @Query("DELETE FROM transcript_chunks WHERE jobId = :jobId")
     suspend fun deleteChunks(jobId: String)
+
+    @Query("SELECT * FROM transcript_segments WHERE jobId = :jobId ORDER BY segmentIndex ASC")
+    fun observeSegments(jobId: String): Flow<List<TranscriptSegmentEntity>>
+
+    @Query("SELECT * FROM transcript_segments WHERE jobId = :jobId ORDER BY segmentIndex ASC")
+    suspend fun getSegments(jobId: String): List<TranscriptSegmentEntity>
+
+    @Query("DELETE FROM transcript_segments WHERE jobId = :jobId AND segmentIndex >= :fromIndex")
+    suspend fun deleteSegments(jobId: String, fromIndex: Int = 0)
+
+    @Insert
+    suspend fun insertSegments(segments: List<TranscriptSegmentEntity>)
+
+    /** Writes only from the first difference on, since long recordings call this for every new part. */
+    @Transaction
+    suspend fun replaceSegments(jobId: String, segments: List<TranscriptSegmentEntity>) {
+        val unchanged = getSegments(jobId).zip(segments).takeWhile { (saved, new) -> saved.copy(id = new.id) == new }.size
+        deleteSegments(jobId, fromIndex = unchanged)
+        insertSegments(segments.drop(unchanged))
+    }
+
+    @Transaction
+    suspend fun deleteChunksAndSegments(jobId: String) {
+        deleteChunks(jobId)
+        deleteSegments(jobId)
+    }
+
+    @Query("UPDATE transcripts SET speakerNamesJson = :speakerNamesJson WHERE id = :id")
+    suspend fun updateSpeakerNames(id: String, speakerNamesJson: String?)
 
     @Upsert
     suspend fun upsertChunk(chunk: TranscriptChunkEntity)

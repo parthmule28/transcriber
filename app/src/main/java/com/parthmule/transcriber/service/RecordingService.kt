@@ -26,6 +26,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.MainActivity
 import com.parthmule.transcriber.audio.AudioChunkExtractor
+import com.parthmule.transcriber.audio.LiveSegment
 import com.parthmule.transcriber.audio.LiveSegmenter
 import com.parthmule.transcriber.audio.PcmResampler
 import com.parthmule.transcriber.audio.WavWriter
@@ -33,6 +34,8 @@ import com.parthmule.transcriber.audio.readMicrophone
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
+import com.parthmule.transcriber.domain.AudioChunk
+import com.parthmule.transcriber.domain.ChunkSegmentsInput
 import com.parthmule.transcriber.domain.TranscriptAssembler
 import com.parthmule.transcriber.network.OpenRouterClient
 import com.parthmule.transcriber.network.OpenRouterException
@@ -364,15 +367,18 @@ class RecordingService : Service() {
             requestAudioFocus()
             acquireWakeLock()
 
-            val uploadChannel = Channel<Pair<Int, File>>(Channel.UNLIMITED)
+            val uploadChannel = Channel<Pair<AudioChunk, File>>(Channel.UNLIMITED)
             val completedTexts = ConcurrentHashMap<Int, String>()
+            val completedParts = ConcurrentHashMap<Int, ChunkSegmentsInput>()
             val completedCosts = ConcurrentHashMap<Int, Double?>()
             val missingCost = AtomicBoolean(false)
-            val api = OpenRouterClient()
+            // Speakers would be numbered from scratch in every short segment.
+            val api = OpenRouterClient(labelSpeakers = false)
             var fatalAuthError: String? = null
 
             liveUploadJob = serviceScope.launch {
-                for ((segIndex, segFile) in uploadChannel) {
+                for ((segment, segFile) in uploadChannel) {
+                    val segIndex = segment.index
                     if (liveDiscardRequested.get()) {
                         segFile.delete()
                         continue
@@ -393,6 +399,7 @@ class RecordingService : Service() {
                                     language = language,
                                 )
                                 completedTexts[segIndex] = result.text
+                                completedParts[segIndex] = ChunkSegmentsInput(segment, result.text, result.segments)
                                 val cost = result.usage?.cost
                                 if (cost == null) {
                                     missingCost.set(true)
@@ -427,6 +434,10 @@ class RecordingService : Service() {
                                 )
                                 // After the row: a kill in between must not leave a segment that looks like a full part.
                                 store.saveChunk(id, segIndex, result.text, cost)
+                                store.replaceSegments(
+                                    id,
+                                    TranscriptAssembler.assembleSegments(completedParts.values.toList()),
+                                )
                                 publishActiveStateAndNotification(updateNotif = true)
                                 success = true
                             } catch (cancelled: CancellationException) {
@@ -489,13 +500,13 @@ class RecordingService : Service() {
                     amplitudes = appendAmplitude(amplitudes, normalizeAmplitude(peak))
 
                     val emittedSegments = segmenter.feed(readBuffer, read)
-                    for (segmentSamples in emittedSegments) {
+                    for (segment in emittedSegments) {
                         val segIdx = nextSegmentIndex++
                         val segFile = File(segDir, "seg_${segIdx.toString().padStart(4, '0')}.wav")
                         WavWriter(segFile, sampleRate = PcmResampler.TARGET_SAMPLE_RATE, channels = 1).use {
-                            it.writeSamples(segmentSamples)
+                            it.writeSamples(segment.samples)
                         }
-                        uploadChannel.send(segIdx to segFile)
+                        uploadChannel.send(segment.toAudioChunk(segIdx) to segFile)
                     }
 
                     publishActiveStateAndNotification(updateNotif = tickCount % 10 == 0)
@@ -521,9 +532,9 @@ class RecordingService : Service() {
                         val segFile = File(segDir, "seg_${segIdx.toString().padStart(4, '0')}.wav")
                         runCatching {
                             WavWriter(segFile, sampleRate = PcmResampler.TARGET_SAMPLE_RATE, channels = 1).use {
-                                it.writeSamples(tail)
+                                it.writeSamples(tail.samples)
                             }
-                            uploadChannel.send(segIdx to segFile)
+                            uploadChannel.send(tail.toAudioChunk(segIdx) to segFile)
                         }
                     }
                 }
@@ -542,6 +553,7 @@ class RecordingService : Service() {
                                 totalSegments = nextSegmentIndex,
                                 totalCost = if (missingCost.get()) null else completedCosts.values.filterNotNull().sum(),
                                 fatalError = fatalAuthError,
+                                segments = TranscriptAssembler.assembleSegments(completedParts.values.toList()),
                             )
                         },
                         probeDurationSeconds = {
@@ -971,3 +983,9 @@ class RecordingService : Service() {
         }
     }
 }
+
+private fun LiveSegment.toAudioChunk(index: Int) = AudioChunk(
+    index = index,
+    startSeconds = startSample / PcmResampler.TARGET_SAMPLE_RATE.toDouble(),
+    durationSeconds = samples.size / PcmResampler.TARGET_SAMPLE_RATE.toDouble(),
+)

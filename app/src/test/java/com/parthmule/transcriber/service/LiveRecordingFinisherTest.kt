@@ -1,6 +1,7 @@
 package com.parthmule.transcriber.service
 
 import com.parthmule.transcriber.audio.WavWriter
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import com.parthmule.transcriber.storage.InMemoryTranscriptStore
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
@@ -227,5 +228,15 @@ class LiveRecordingFinisherTest {
         val silent = saved(results(done = 0, total = 0))
         assertEquals(JobStatus.RECORDED.name, silent.status)
         assertNull(silent.errorMessage)
+    }
+
+    @Test
+    fun savedRecording_keepsItsSegments() = runTest {
+        rows.upsertTranscript(session)
+        val segments = listOf(TranscriptSegmentData(0.0, 9.0, "Hello."), TranscriptSegmentData(9.0, 17.0, "Bye."))
+
+        finish(LiveSegmentResults(mapOf(0 to "Hello.", 1 to "Bye."), totalSegments = 2, totalCost = null, segments = segments))
+
+        assertEquals(segments, rows.getSegments("live-1"))
     }
 }

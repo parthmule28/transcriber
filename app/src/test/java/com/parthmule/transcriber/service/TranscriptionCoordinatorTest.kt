@@ -2,6 +2,7 @@ package com.parthmule.transcriber.service
 
 import com.parthmule.transcriber.audio.ExtractedChunk
 import com.parthmule.transcriber.domain.AudioChunk
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import com.parthmule.transcriber.network.ChunkTranscriptionResult
 import com.parthmule.transcriber.network.KeyStatus
 import com.parthmule.transcriber.network.OpenRouterException
@@ -511,5 +512,125 @@ class TranscriptionCoordinatorTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    private fun timed(start: Double, end: Double, text: String, speaker: String? = null) =
+        TranscriptSegmentData(start, end, text, speaker)
+
+    private suspend fun runTimedJob(
+        store: TranscriptStore,
+        handler: suspend (Int) -> ChunkTranscriptionResult,
+    ): TranscriptEntity {
+        val root = Files.createTempDirectory("coord_timed_").toFile()
+        try {
+            val audio = File(root, "source.audio").apply { writeText("audio") }
+            return TranscriptionCoordinator(
+                store = store, api = RecordingTranscriptionApi(handler),
+                audioPreparer = FakeAudioPreparer(durationSeconds = 560.0),
+                tempRootDir = File(root, "chunks"), delayFn = {},
+            ).runJob("job-1", "Call", audio, "key", "openai/whisper-large-v3-turbo")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun segments_areSavedWithTimesInTheRecording() = runTest {
+        val store = InMemoryTranscriptStore()
+        runTimedJob(store) { index ->
+            if (index == 0) {
+                ChunkTranscriptionResult("One. Two.", null, null, listOf(timed(0.0, 4.0, "One.", "0"), timed(5.0, 9.0, "Two.", "1")))
+            } else {
+                ChunkTranscriptionResult("Three.", null, null, listOf(timed(12.0, 14.0, "Three.")))
+            }
+        }
+
+        assertEquals(
+            listOf(timed(0.0, 4.0, "One.", "0"), timed(5.0, 9.0, "Two.", "1"), timed(310.0, 312.0, "Three.")),
+            store.getSegments("job-1"),
+        )
+    }
+
+    @Test
+    fun resume_keepsSavedSegmentsAndSpeakerNames() = runTest {
+        val store = InMemoryTranscriptStore()
+        runTimedJob(store) { index ->
+            if (index == 1) throw OpenRouterException.NetworkFailure()
+            ChunkTranscriptionResult("One.", null, null, listOf(timed(1.0, 4.0, "One.", "0")))
+        }
+        assertEquals(listOf(timed(1.0, 4.0, "One.", "0")), store.getSegments("job-1"))
+        store.saveSpeakerNames("job-1", """{"0":"Asha"}""")
+
+        val resumed = runTimedJob(store) { ChunkTranscriptionResult("Two.", null, null, listOf(timed(2.0, 4.0, "Two.", "0"))) }
+
+        assertEquals("One. Two.", resumed.transcriptText)
+        assertEquals("""{"0":"Asha"}""", resumed.speakerNamesJson)
+        assertEquals(listOf(timed(1.0, 4.0, "One.", "0"), timed(300.0, 302.0, "Two.", "0")), store.getSegments("job-1"))
+    }
+
+    @Test
+    fun partsWithoutTimestamps_getOneSegmentEachEvenFromOlderVersions() = runTest {
+        val store = InMemoryTranscriptStore()
+        store.upsertTranscript(
+            TranscriptEntity(
+                id = "job-1", title = "Call", cachedAudioPath = null, durationSeconds = 560.0, modelId = "m",
+                status = JobStatus.PARTIAL.name, completedChunks = 1, totalChunks = 2, transcriptText = "Old part.",
+                totalCost = null, errorMessage = null, createdAtMillis = 1L, updatedAtMillis = 1L,
+            ),
+        )
+        store.saveChunk("job-1", 0, "Old part.", 0.001)
+
+        runTimedJob(store) { ChunkTranscriptionResult("New part.", null, null) }
+
+        assertEquals(
+            listOf(timed(0.0, 300.0, "Old part."), timed(300.0, 560.0, "New part.")),
+            store.getSegments("job-1"),
+        )
+    }
+
+    @Test
+    fun startingOver_dropsSpeakerNames() = runTest {
+        val store = InMemoryTranscriptStore()
+        runTimedJob(store) { ChunkTranscriptionResult("One.", null, null) }
+        store.saveSpeakerNames("job-1", """{"0":"Asha"}""")
+        store.deleteChunks("job-1")
+
+        assertNull(runTimedJob(store) { ChunkTranscriptionResult("One again.", null, null) }.speakerNamesJson)
+    }
+
+    @Test
+    fun failingToSaveSegments_keepsTheTextAndIsRepairedByTheNextSave() = runTest {
+        val rows = InMemoryTranscriptStore()
+        var failures = 2
+        val store = object : TranscriptStore by rows {
+            override suspend fun replaceSegments(jobId: String, segments: List<TranscriptSegmentData>) {
+                if (failures-- > 0) throw java.io.IOException("disk full")
+                rows.replaceSegments(jobId, segments)
+            }
+        }
+
+        val saved = runTimedJob(store) { index ->
+            ChunkTranscriptionResult("Part$index.", null, null, listOf(timed(5.0, 6.0, "Part$index.")))
+        }
+
+        assertEquals(JobStatus.COMPLETED.name, saved.status)
+        assertEquals("Part0. Part1.", saved.transcriptText)
+        assertEquals(listOf(timed(5.0, 6.0, "Part0."), timed(303.0, 304.0, "Part1.")), rows.getSegments("job-1"))
+    }
+
+    @Test
+    fun resumeWithNothingLeftToTranscribe_stillTimesPartsWithoutSegments() = runTest {
+        val store = InMemoryTranscriptStore()
+        runTimedJob(store) { index ->
+            ChunkTranscriptionResult("Part$index.", null, null, listOf(timed(5.0, 6.0, "Part$index.")))
+        }
+        store.replaceSegments("job-1", listOf(timed(5.0, 6.0, "Part0.")))
+
+        runTimedJob(store) { error("nothing is missing") }
+
+        assertEquals(
+            listOf(timed(5.0, 6.0, "Part0."), timed(298.0, 560.0, "Part1.")),
+            store.getSegments("job-1"),
+        )
     }
 }

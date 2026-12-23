@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.storage
 
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -97,7 +98,16 @@ interface TranscriptStore {
         return paths
     }
     suspend fun getCompletedChunks(jobId: String): List<TranscriptChunkEntity>
+
+    /** Deletes the saved parts and the segments made from them. */
     suspend fun deleteChunks(jobId: String) {}
+    fun observeSegments(jobId: String): Flow<List<TranscriptSegmentData>>
+    suspend fun getSegments(jobId: String): List<TranscriptSegmentData>
+    suspend fun replaceSegments(jobId: String, segments: List<TranscriptSegmentData>)
+    suspend fun saveSpeakerNames(id: String, speakerNamesJson: String?) {
+        val existing = getTranscript(id) ?: return
+        upsertTranscript(existing.copy(speakerNamesJson = speakerNamesJson))
+    }
     suspend fun saveChunk(jobId: String, chunkIndex: Int, text: String, cost: Double?)
 }
 
@@ -172,7 +182,32 @@ class RoomTranscriptStore(
     override suspend fun getCompletedChunks(jobId: String): List<TranscriptChunkEntity> =
         dao.getChunks(jobId)
 
-    override suspend fun deleteChunks(jobId: String) = dao.deleteChunks(jobId)
+    override suspend fun deleteChunks(jobId: String) = dao.deleteChunksAndSegments(jobId)
+
+    override fun observeSegments(jobId: String): Flow<List<TranscriptSegmentData>> =
+        dao.observeSegments(jobId).map { rows -> rows.map { it.toData() } }
+
+    override suspend fun getSegments(jobId: String): List<TranscriptSegmentData> =
+        dao.getSegments(jobId).map { it.toData() }
+
+    override suspend fun replaceSegments(jobId: String, segments: List<TranscriptSegmentData>) {
+        dao.replaceSegments(
+            jobId,
+            segments.mapIndexed { index, segment ->
+                TranscriptSegmentEntity(
+                    jobId = jobId,
+                    segmentIndex = index,
+                    startSeconds = segment.startSeconds,
+                    endSeconds = segment.endSeconds,
+                    speakerId = segment.speakerId,
+                    text = segment.text,
+                )
+            },
+        )
+    }
+
+    override suspend fun saveSpeakerNames(id: String, speakerNamesJson: String?) =
+        dao.updateSpeakerNames(id, speakerNamesJson)
 
     override suspend fun saveChunk(jobId: String, chunkIndex: Int, text: String, cost: Double?) {
         dao.upsertChunk(
@@ -185,6 +220,8 @@ class RoomTranscriptStore(
         )
     }
 }
+
+private fun TranscriptSegmentEntity.toData() = TranscriptSegmentData(startSeconds, endSeconds, text, speakerId)
 
 private fun TranscriptEntity.toSummary(): TranscriptSummary = TranscriptSummary(
     id = id,
