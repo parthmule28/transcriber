@@ -361,6 +361,15 @@ fun SettingsScreen(
                     }
                 }
             }
+            if (CuratedSttModels.ALL.any { it.id == selectedModelId && it.supportsDiarization }) {
+                Text(
+                    text = "Speaker labels are consistent within 5-minute chunks; longer recordings may re-number " +
+                        "speakers across chunks.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
 
             Text(
                 text = "Language",
