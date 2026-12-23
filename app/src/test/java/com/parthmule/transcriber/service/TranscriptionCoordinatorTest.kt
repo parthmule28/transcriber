@@ -4,10 +4,13 @@ import com.parthmule.transcriber.audio.ExtractedChunk
 import com.parthmule.transcriber.domain.AudioChunk
 import com.parthmule.transcriber.network.ChunkTranscriptionResult
 import com.parthmule.transcriber.network.KeyStatus
+import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.network.TranscriptionApi
 import com.parthmule.transcriber.network.TranscriptionUsage
 import com.parthmule.transcriber.storage.InMemoryTranscriptStore
 import com.parthmule.transcriber.storage.JobStatus
+import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.storage.TranscriptStore
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -341,6 +344,110 @@ class TranscriptionCoordinatorTest {
             assertEquals(JobStatus.CANCELLED.name, persisted.status)
             assertEquals(1, persisted.completedChunks)
             assertEquals("Saved chunk zero.", persisted.transcriptText)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importedAudio_survivesWhenTheFinishedTranscriptCannotBeSaved() = runTest {
+        val saved = InMemoryTranscriptStore()
+        var diskFull = true
+        val store = object : TranscriptStore by saved {
+            override suspend fun upsertTranscript(entity: TranscriptEntity) {
+                if (diskFull && entity.status == JobStatus.COMPLETED.name) error("disk full")
+                saved.upsertTranscript(entity)
+            }
+        }
+        withImportedAudio { audio, run ->
+            val failed = run(store, FakeAudioPreparer(560.0))
+
+            assertTrue(audio.exists())
+            assertEquals(JobStatus.PARTIAL.name, failed.status)
+            assertEquals(audio.absolutePath, failed.cachedAudioPath)
+
+            diskFull = false
+            assertEquals(JobStatus.COMPLETED.name, run(store, FakeAudioPreparer(560.0)).status)
+            assertFalse(audio.exists())
+        }
+    }
+
+    @Test
+    fun unreadablePart_doesNotStopLaterParts() = runTest {
+        val store = InMemoryTranscriptStore()
+        withImportedAudio { audio, run ->
+            val result = run(store, FailingPreparer { index -> if (index == 1) error("codec died") })
+
+            assertEquals(JobStatus.PARTIAL.name, result.status)
+            assertEquals(3 to 4, result.completedChunks to result.totalChunks)
+            assertEquals(listOf(0, 2, 3), store.getCompletedChunks("job").map { it.chunkIndex })
+            assertEquals(OpenRouterException.UnreadableAudio().userMessage, result.errorMessage)
+            assertTrue("kept for another attempt", audio.exists())
+        }
+    }
+
+    @Test
+    fun missingSourceFile_stopsTheJob() = runTest {
+        val attempted = mutableListOf<Int>()
+        withImportedAudio { audio, run ->
+            val result = run(
+                InMemoryTranscriptStore(),
+                FailingPreparer { index ->
+                    attempted += index
+                    if (index == 1) {
+                        audio.delete()
+                        error("source is gone")
+                    }
+                },
+            )
+
+            assertEquals(listOf(0, 1), attempted)
+            assertEquals("source is gone", result.errorMessage)
+        }
+    }
+
+    @Test
+    fun cancelledExtraction_cancelsTheJobInsteadOfSkippingThePart() = runTest {
+        val store = InMemoryTranscriptStore()
+        withImportedAudio { _, run ->
+            runCatching {
+                run(store, FailingPreparer { index -> if (index == 1) throw CancellationException("stop") })
+            }
+            assertEquals(JobStatus.CANCELLED.name, store.getTranscript("job")!!.status)
+        }
+    }
+
+    private class FailingPreparer(private val beforeExtract: (Int) -> Unit) : AudioSourcePreparer {
+        private val working = FakeAudioPreparer(durationSeconds = 1150.0) // 4 chunks
+
+        override fun probeDurationSeconds(audioFile: File) = working.probeDurationSeconds(audioFile)
+
+        override fun extractChunk(audioFile: File, chunk: AudioChunk, outputDir: File): ExtractedChunk {
+            beforeExtract(chunk.index)
+            return working.extractChunk(audioFile, chunk, outputDir)
+        }
+    }
+
+    private suspend fun withImportedAudio(
+        block: suspend (File, suspend (TranscriptStore, AudioSourcePreparer) -> TranscriptEntity) -> Unit,
+    ) {
+        val tempRoot = Files.createTempDirectory("coord_import_").toFile()
+        try {
+            val audio = File(tempRoot, "pending/job.audio").apply {
+                parentFile!!.mkdirs()
+                writeText("audio")
+            }
+            block(audio) { store, preparer ->
+                TranscriptionCoordinator(
+                    store = store,
+                    api = RecordingTranscriptionApi { index ->
+                        ChunkTranscriptionResult("Part $index.", TranscriptionUsage(300.0, 0.001), "g$index")
+                    },
+                    audioPreparer = preparer,
+                    tempRootDir = File(tempRoot, "chunks"),
+                    delayFn = {},
+                ).runJob("job", "Call", audio, "sk-or-v1-test", "openai/whisper-large-v3-turbo")
+            }
         } finally {
             tempRoot.deleteRecursively()
         }

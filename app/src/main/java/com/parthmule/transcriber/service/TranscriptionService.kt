@@ -32,12 +32,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 object TranscriptionServiceState {
     private val _activeJob = MutableStateFlow<ActiveJobState?>(null)
@@ -45,6 +49,10 @@ object TranscriptionServiceState {
 
     internal fun update(state: ActiveJobState?) {
         _activeJob.value = state
+    }
+
+    internal fun clear(jobId: String) {
+        _activeJob.update { it?.takeUnless { active -> active.jobId == jobId } }
     }
 }
 
@@ -81,6 +89,7 @@ class AndroidFileAudioPreparer(
 class TranscriptionService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var currentJob: Job? = null
+    private var latestStartId: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,6 +99,7 @@ class TranscriptionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_CANCEL -> {
                 TranscriptionServiceState.activeJob.value?.let { active ->
@@ -107,6 +117,9 @@ class TranscriptionService : Service() {
             }
 
             ACTION_START -> {
+                // Already in the foreground, showing the running job's progress.
+                if (currentJob?.isActive == true) return START_NOT_STICKY
+
                 val jobId = intent.getStringExtra(EXTRA_JOB_ID)
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "Audio recording"
                 val audioPath = intent.getStringExtra(EXTRA_AUDIO_PATH)
@@ -122,41 +135,43 @@ class TranscriptionService : Service() {
                     total = 0,
                 )
 
-                if (currentJob?.isActive == true) {
-                    return START_NOT_STICKY
-                }
-
-                val audioFile = File(audioPath)
-                val apiKeyStore = ApiKeyStore(
-                    prefs = SharedPreferencesKeyValueStore(this),
-                    cipher = AndroidKeystoreCipher(),
-                )
-                val apiKey = apiKeyStore.loadKey()
-                val modelId = apiKeyStore.selectedModelId()
-                val language = apiKeyStore.selectedLanguageCode()
-                if (apiKey == null) {
-                    stopForegroundAndSelf()
-                    return START_NOT_STICKY
-                }
-
-                val store = RoomTranscriptStore(TranscriptDatabase.getInstance(this).transcriptDao())
-                val coordinator = TranscriptionCoordinator(
-                    store = store,
-                    api = OpenRouterClient(),
-                    audioPreparer = AndroidFileAudioPreparer(this),
-                    tempRootDir = File(cacheDir, "transcriber_chunks"),
+                // Marks the job active at once, so its transcript cannot be deleted while it starts.
+                TranscriptionServiceState.update(
+                    ActiveJobState(
+                        jobId = jobId,
+                        title = title,
+                        modelId = "",
+                        completedChunks = 0,
+                        totalChunks = 0,
+                        statusLine = "Starting transcription…",
+                        liveTranscript = "",
+                    ),
                 )
 
                 currentJob = serviceScope.launch {
                     val wakeLock = acquireWakeLock()
                     try {
+                        // Reading the key calls the Android Keystore, which can be slow.
+                        val apiKeyStore = ApiKeyStore(
+                            prefs = SharedPreferencesKeyValueStore(this@TranscriptionService),
+                            cipher = AndroidKeystoreCipher(),
+                        )
+                        val apiKey = apiKeyStore.loadKey() ?: return@launch
+                        val coordinator = TranscriptionCoordinator(
+                            store = RoomTranscriptStore(
+                                TranscriptDatabase.getInstance(this@TranscriptionService).transcriptDao(),
+                            ),
+                            api = OpenRouterClient(),
+                            audioPreparer = AndroidFileAudioPreparer(this@TranscriptionService),
+                            tempRootDir = File(cacheDir, "transcriber_chunks"),
+                        )
                         coordinator.runJob(
                             jobId = jobId,
                             title = title,
-                            audioFile = audioFile,
+                            audioFile = File(audioPath),
                             apiKey = apiKey,
-                            modelId = modelId,
-                            language = language,
+                            modelId = apiKeyStore.selectedModelId(),
+                            language = apiKeyStore.selectedLanguageCode(),
                         ) { state ->
                             TranscriptionServiceState.update(state)
                             updateNotification(
@@ -168,10 +183,23 @@ class TranscriptionService : Service() {
                         }
                     } catch (_: CancellationException) {
                         // Cancellation state already persisted by coordinator.
+                    } catch (_: Exception) {
+                        // Even the failure could not be saved, so the row stays RUNNING until recovery.
+                        RecordingServiceState.setError(
+                            "Could not save this transcription. Free up some storage, then restart the app to resume.",
+                        )
                     } finally {
-                        TranscriptionServiceState.update(null)
                         releaseWakeLock(wakeLock)
-                        stopForegroundAndSelf()
+                        val endedJob = coroutineContext.job
+                        // On the main thread, so a new start sees either a running job or none.
+                        withContext(NonCancellable + Dispatchers.Main) {
+                            // A job started while this one was cancelling owns the service now.
+                            if (currentJob === endedJob) {
+                                currentJob = null
+                                TranscriptionServiceState.clear(jobId)
+                                stopForegroundAndSelf()
+                            }
+                        }
                     }
                 }
             }
@@ -276,7 +304,8 @@ class TranscriptionService : Service() {
 
     private fun stopForegroundAndSelf() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // With the ID, a start that is still on its way keeps the service alive.
+        stopSelf(latestStartId)
     }
 
     companion object {

@@ -54,6 +54,16 @@ class TranscriptMaintenanceTest {
     }
 
     @Test
+    fun endingJob_doesNotClearANewerOne() {
+        val newer = ActiveJobState("new", "t", "m", 0, 1, "", "")
+        TranscriptionServiceState.update(newer)
+        TranscriptionServiceState.clear("old")
+        assertEquals(newer, TranscriptionServiceState.activeJob.value)
+        TranscriptionServiceState.clear("new")
+        assertNull(TranscriptionServiceState.activeJob.value)
+    }
+
+    @Test
     fun delete_removesRowsAndAudioButNeverActiveOnes() = runTest {
         val done = add("done", JobStatus.COMPLETED)
         val live = add("live")
