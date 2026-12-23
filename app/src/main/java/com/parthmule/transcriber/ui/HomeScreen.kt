@@ -6,6 +6,8 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,19 +18,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
@@ -47,12 +54,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.parthmule.transcriber.service.ActiveJobState
+import com.parthmule.transcriber.service.ActiveRecordingState
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptSummary
 
@@ -63,6 +75,7 @@ fun HomeScreen(
     hasApiKey: Boolean,
     zdrAcknowledged: Boolean,
     activeJob: ActiveJobState?,
+    activeRecording: ActiveRecordingState?,
     transcripts: List<TranscriptSummary>,
     searchQuery: String,
     isStartingJob: Boolean,
@@ -72,6 +85,11 @@ fun HomeScreen(
     onClearSelectedAudio: () -> Unit,
     onStartTranscription: (Uri, String) -> Unit,
     onCancelTranscription: () -> Unit,
+    onStartRecording: () -> Unit,
+    onPauseRecording: () -> Unit,
+    onResumeRecording: () -> Unit,
+    onStopRecording: () -> Unit,
+    onDiscardRecording: () -> Unit,
     onOpenTranscript: (String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -80,6 +98,7 @@ fun HomeScreen(
     val readyToTranscribe = hasApiKey && zdrAcknowledged
 
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
 
     val visibleTranscripts = remember(transcripts, activeJob?.jobId) {
         val activeId = activeJob?.jobId
@@ -101,6 +120,29 @@ fun HomeScreen(
     }
 
     val colors = MaterialTheme.colorScheme
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard recording?") },
+            text = { Text("This recording will be deleted without saving.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDiscard = false
+                        onDiscardRecording()
+                    },
+                ) {
+                    Text("Discard", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) {
+                    Text("Keep recording")
+                }
+            },
+        )
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -136,12 +178,29 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            if (activeJob == null && !isStartingJob) {
-                ExtendedFloatingActionButton(
-                    onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("Import audio") },
-                )
+            if (activeJob == null && activeRecording == null && !isStartingJob) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ExtendedFloatingActionButton(
+                        onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                        containerColor = colors.secondaryContainer,
+                        contentColor = colors.onSecondaryContainer,
+                        icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                        text = { Text("Import") },
+                    )
+                    ExtendedFloatingActionButton(
+                        onClick = onStartRecording,
+                        containerColor = colors.errorContainer,
+                        contentColor = colors.onErrorContainer,
+                        icon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(colors.error, CircleShape),
+                            )
+                        },
+                        text = { Text("Record") },
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -289,6 +348,24 @@ fun HomeScreen(
                 }
             }
 
+            if (activeRecording != null) {
+                item(key = "recording-${activeRecording.recordingId}") {
+                    ActiveRecordingCard(
+                        recording = activeRecording,
+                        onPause = onPauseRecording,
+                        onResume = onResumeRecording,
+                        onStop = onStopRecording,
+                        onDiscard = {
+                            if (activeRecording.elapsedMillis > 5_000L) {
+                                confirmDiscard = true
+                            } else {
+                                onDiscardRecording()
+                            }
+                        },
+                    )
+                }
+            }
+
             if (activeJob != null) {
                 item(key = "active-${activeJob.jobId}") {
                     Card(
@@ -379,7 +456,7 @@ fun HomeScreen(
                         )
                     }
                 }
-            } else if (visibleTranscripts.isEmpty() && activeJob == null) {
+            } else if (visibleTranscripts.isEmpty() && activeJob == null && activeRecording == null) {
                 item(key = "empty") {
                     Box(
                         modifier = Modifier
@@ -388,7 +465,7 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "No transcripts yet.\nTap Import audio or share a recording from Voice Recorder or WhatsApp.",
+                            text = "No recordings yet.\nTap Record to capture audio, or Import to pick a file.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -461,6 +538,8 @@ private fun TranscriptSummaryCard(
 
                 if (item.status != JobStatus.COMPLETED.name) {
                     val (label, color) = when (item.status) {
+                        JobStatus.RECORDED.name ->
+                            "Saved · Ready to transcribe" to colors.primary
                         JobStatus.RUNNING.name ->
                             "Running (${item.completedChunks}/${item.totalChunks})" to colors.primary
                         JobStatus.PARTIAL.name ->
@@ -488,6 +567,118 @@ private fun TranscriptSummaryCard(
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ActiveRecordingCard(
+    recording: ActiveRecordingState,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerHigh),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(
+                                if (recording.isPaused) colors.outline else colors.error,
+                                CircleShape,
+                            ),
+                    )
+                    Text(
+                        text = if (recording.isPaused) "Paused" else "Recording",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (recording.isPaused) colors.onSurfaceVariant else colors.error,
+                    )
+                }
+                Text(
+                    text = formatDuration(recording.elapsedMillis / 1000.0),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.onSurface,
+                )
+            }
+
+            if (!recording.statusNote.isNullOrBlank()) {
+                Text(
+                    text = recording.statusNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+
+            LiveWaveform(
+                amplitudes = recording.amplitudes,
+                barColor = if (recording.isPaused) colors.outline else colors.error,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = if (recording.isPaused) onResume else onPause,
+                ) {
+                    Text(if (recording.isPaused) "Resume" else "Pause")
+                }
+                Button(onClick = onStop) {
+                    Text("Stop & Save")
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(onClick = onDiscard) {
+                    Text("Discard", color = colors.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveWaveform(
+    amplitudes: List<Float>,
+    barColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val maxBars = 48
+    Canvas(modifier = modifier) {
+        val step = size.width / maxBars.toFloat()
+        val barWidth = (step * 0.56f).coerceAtLeast(2f)
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+        val offset = (maxBars - amplitudes.size).coerceAtLeast(0)
+        for (i in 0 until maxBars) {
+            val amp = if (i < offset) 0.06f else amplitudes[i - offset]
+            val barHeight = (size.height * amp).coerceAtLeast(barWidth)
+            val top = (size.height - barHeight) / 2f
+            drawRoundRect(
+                color = if (i < offset) barColor.copy(alpha = 0.25f) else barColor,
+                topLeft = Offset(x = i * step + (step - barWidth) / 2f, y = top),
+                size = Size(width = barWidth, height = barHeight),
+                cornerRadius = radius,
+            )
         }
     }
 }

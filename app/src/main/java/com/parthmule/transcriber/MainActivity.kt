@@ -12,6 +12,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,11 +28,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
 import com.parthmule.transcriber.network.OpenRouterClient
+import com.parthmule.transcriber.service.RecordingService
+import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
 import com.parthmule.transcriber.storage.JobStatus
@@ -34,6 +46,7 @@ import com.parthmule.transcriber.storage.TranscriptSummary
 import com.parthmule.transcriber.ui.HomeScreen
 import com.parthmule.transcriber.ui.SettingsScreen
 import com.parthmule.transcriber.ui.TranscriptDetailScreen
+import com.parthmule.transcriber.ui.formatDuration
 import com.parthmule.transcriber.ui.theme.TranscriberTheme
 import java.io.File
 import java.util.UUID
@@ -83,6 +96,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }.collectAsState(initial = emptyList())
                 val activeJob by TranscriptionServiceState.activeJob.collectAsState()
+                val activeRecording by RecordingServiceState.activeRecording.collectAsState()
+                val lastFinishedRecording by RecordingServiceState.lastFinishedRecording.collectAsState()
+                val recordingError by RecordingServiceState.recordingError.collectAsState()
+
+                LaunchedEffect(recordingError) {
+                    val err = recordingError
+                    if (err != null) {
+                        statusError = err
+                        RecordingServiceState.clearError()
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     val verifiedKey = withContext(Dispatchers.IO) {
@@ -120,6 +144,119 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.RequestPermission(),
                 ) { _ ->
                     // Foreground service still runs even if notification permission is declined.
+                }
+
+                val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    if (granted) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        RecordingService.start(this@MainActivity)
+                    } else {
+                        statusError = "Microphone permission is required to record audio."
+                    }
+                }
+
+                fun startRecordingWithPermission() {
+                    statusError = null
+                    val granted = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        RecordingService.start(this@MainActivity)
+                    } else {
+                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+
+                val finishedRecording = lastFinishedRecording
+                if (finishedRecording != null) {
+                    var titleDraft by remember(finishedRecording.jobId) {
+                        mutableStateOf(finishedRecording.title)
+                    }
+                    val trimmedTitle = titleDraft.trim().ifEmpty { finishedRecording.title }
+                    val readyToTranscribe = hasApiKey && zdrAcknowledged
+
+                    AlertDialog(
+                        onDismissRequest = {
+                            RecordingServiceState.consumeFinishedRecording()
+                        },
+                        title = { Text("Recording saved") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = formatDuration(finishedRecording.durationSeconds),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedTextField(
+                                    value = titleDraft,
+                                    onValueChange = { titleDraft = it },
+                                    singleLine = true,
+                                    label = { Text("Title") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    RecordingServiceState.consumeFinishedRecording()
+                                    scope.launch {
+                                        if (trimmedTitle != finishedRecording.title) {
+                                            withContext(Dispatchers.IO) {
+                                                transcriptStore.renameTranscript(finishedRecording.jobId, trimmedTitle)
+                                            }
+                                        }
+                                        if (readyToTranscribe) {
+                                            TranscriptionService.start(
+                                                context = this@MainActivity,
+                                                jobId = finishedRecording.jobId,
+                                                title = trimmedTitle,
+                                                audioFile = File(finishedRecording.audioPath),
+                                            )
+                                        } else {
+                                            currentScreen = Screen.Settings
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(if (readyToTranscribe) "Transcribe now" else "Open Settings")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    RecordingServiceState.consumeFinishedRecording()
+                                    if (trimmedTitle != finishedRecording.title) {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                transcriptStore.renameTranscript(finishedRecording.jobId, trimmedTitle)
+                                            }
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text("Save for later")
+                            }
+                        },
+                    )
                 }
 
                 fun refreshSettingsState() {
@@ -167,15 +304,19 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onRetry = { target ->
-                                    val cachedFile = target.cachedAudioPath?.let(::File)
-                                    if (cachedFile != null && cachedFile.isFile) {
-                                        TranscriptionService.start(
-                                            context = this@MainActivity,
-                                            jobId = target.id,
-                                            title = target.title,
-                                            audioFile = cachedFile,
-                                        )
-                                        currentScreen = Screen.Home
+                                    if (target.status == JobStatus.RECORDED.name && (!hasApiKey || !zdrAcknowledged)) {
+                                        currentScreen = Screen.Settings
+                                    } else {
+                                        val cachedFile = target.cachedAudioPath?.let(::File)
+                                        if (cachedFile != null && cachedFile.isFile) {
+                                            TranscriptionService.start(
+                                                context = this@MainActivity,
+                                                jobId = target.id,
+                                                title = target.title,
+                                                audioFile = cachedFile,
+                                            )
+                                            currentScreen = Screen.Home
+                                        }
                                     }
                                 },
                                 onDelete = { target ->
@@ -198,6 +339,7 @@ class MainActivity : ComponentActivity() {
                         hasApiKey = hasApiKey,
                         zdrAcknowledged = zdrAcknowledged,
                         activeJob = activeJob,
+                        activeRecording = activeRecording,
                         transcripts = transcripts,
                         searchQuery = homeSearchQuery,
                         isStartingJob = isStartingJob,
@@ -244,6 +386,11 @@ class MainActivity : ComponentActivity() {
                         onCancelTranscription = {
                             TranscriptionService.cancel(this@MainActivity)
                         },
+                        onStartRecording = { startRecordingWithPermission() },
+                        onPauseRecording = { RecordingService.pause(this@MainActivity) },
+                        onResumeRecording = { RecordingService.resume(this@MainActivity) },
+                        onStopRecording = { RecordingService.stop(this@MainActivity) },
+                        onDiscardRecording = { RecordingService.discard(this@MainActivity) },
                         onOpenTranscript = { jobId ->
                             currentScreen = Screen.Detail(jobId)
                         },
