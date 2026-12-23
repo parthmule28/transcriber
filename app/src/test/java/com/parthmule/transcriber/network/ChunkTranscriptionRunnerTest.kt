@@ -112,4 +112,66 @@ class ChunkTranscriptionRunnerTest {
         assertTrue(report.failedChunks[1] is OpenRouterException.Forbidden)
         assertNull(report.totalCost)
     }
+
+    @Test
+    fun concurrentInsufficientCredits_stepsDownToSerialAndRetries() = runTest {
+        val attemptsByChunk = mutableMapOf<Int, Int>()
+        val bothInFlight = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val entered = AtomicInteger(0)
+
+        val api = FakeTranscriptionApi { index ->
+            val attempt = synchronized(attemptsByChunk) {
+                val next = (attemptsByChunk[index] ?: 0) + 1
+                attemptsByChunk[index] = next
+                next
+            }
+            if (attempt == 1) {
+                if (entered.incrementAndGet() == 2) {
+                    bothInFlight.complete(Unit)
+                }
+                bothInFlight.await()
+                if (index == 1) {
+                    throw OpenRouterException.InsufficientCredits()
+                }
+            }
+            ChunkTranscriptionResult("Part $index done.", TranscriptionUsage(10.0, 0.001), "g$index")
+        }
+
+        val runner = ChunkTranscriptionRunner(
+            api = api,
+            initialConcurrency = 2,
+            delayFn = {},
+        )
+        val report = runner.run(
+            apiKey = "sk-or-v1-test",
+            model = "openai/whisper-large-v3-turbo",
+            chunks = listOf(
+                PreparedChunk(0, File("chunk_0.m4a"), "audio/mp4"),
+                PreparedChunk(1, File("chunk_1.m4a"), "audio/mp4"),
+            ),
+        )
+
+        assertTrue(report.isComplete)
+        assertEquals(2, attemptsByChunk[1])
+    }
+
+    @Test
+    fun soloInsufficientCredits_failsWithoutRetrying() = runTest {
+        val attempts = AtomicInteger(0)
+        val api = FakeTranscriptionApi {
+            attempts.incrementAndGet()
+            throw OpenRouterException.InsufficientCredits()
+        }
+
+        val runner = ChunkTranscriptionRunner(api = api, initialConcurrency = 1, delayFn = {})
+        val report = runner.run(
+            apiKey = "sk-or-v1-test",
+            model = "openai/whisper-large-v3-turbo",
+            chunks = listOf(PreparedChunk(0, File("chunk_0.m4a"), "audio/mp4")),
+        )
+
+        assertFalse(report.isComplete)
+        assertEquals(1, attempts.get())
+        assertTrue(report.failedChunks[0] is OpenRouterException.InsufficientCredits)
+    }
 }

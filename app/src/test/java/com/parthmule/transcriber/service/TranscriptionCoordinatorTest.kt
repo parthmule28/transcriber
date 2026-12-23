@@ -190,4 +190,56 @@ class TranscriptionCoordinatorTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun pipelinedExecution_startsUploadingFirstChunkBeforeExtractingSecondChunk() = runTest {
+        val tempRoot = Files.createTempDirectory("coord_pipe_").toFile()
+        val cachedAudio = File(tempRoot, "source.audio").apply { writeText("audio") }
+        val timeline = CopyOnWriteArrayList<String>()
+        try {
+            val store = InMemoryTranscriptStore()
+            val preparer = object : AudioSourcePreparer {
+                override fun probeDurationSeconds(audioFile: File): Double = 560.0
+
+                override fun extractChunk(
+                    audioFile: File,
+                    chunk: AudioChunk,
+                    outputDir: File,
+                ): ExtractedChunk {
+                    outputDir.mkdirs()
+                    timeline += "extract:${chunk.index}"
+                    val out = File(outputDir, "chunk_${chunk.index}.m4a").apply {
+                        writeBytes(byteArrayOf(1, 2, 3))
+                    }
+                    return ExtractedChunk(chunk.index, out, "audio/mp4")
+                }
+            }
+            val api = RecordingTranscriptionApi { index ->
+                timeline += "upload:$index"
+                ChunkTranscriptionResult("Chunk $index.", TranscriptionUsage(280.0, 0.001), "g$index")
+            }
+
+            val coordinator = TranscriptionCoordinator(
+                store = store,
+                api = api,
+                audioPreparer = preparer,
+                tempRootDir = File(tempRoot, "chunks"),
+                initialConcurrency = 1,
+                delayFn = {},
+            )
+
+            val result = coordinator.runJob(
+                jobId = "job-pipe",
+                title = "Pipelined recording",
+                audioFile = cachedAudio,
+                apiKey = "sk-or-v1-test",
+                modelId = "openai/whisper-large-v3-turbo",
+            )
+
+            assertEquals(JobStatus.COMPLETED.name, result.status)
+            assertEquals(listOf("extract:0", "upload:0", "extract:1", "upload:1"), timeline.toList())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

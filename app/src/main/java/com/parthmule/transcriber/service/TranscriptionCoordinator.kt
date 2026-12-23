@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.service
 
+import com.parthmule.transcriber.audio.AudioProbeInfo
 import com.parthmule.transcriber.audio.ExtractedChunk
 import com.parthmule.transcriber.domain.AudioChunk
 import com.parthmule.transcriber.domain.ChunkPlanner
@@ -22,7 +23,18 @@ import kotlinx.coroutines.delay
 
 interface AudioSourcePreparer {
     fun probeDurationSeconds(audioFile: File): Double
+
+    fun probeAudio(audioFile: File): AudioProbeInfo =
+        AudioProbeInfo(durationSeconds = probeDurationSeconds(audioFile), mimeType = null)
+
     fun extractChunk(audioFile: File, chunk: AudioChunk, outputDir: File): ExtractedChunk
+
+    fun extractChunk(
+        audioFile: File,
+        chunk: AudioChunk,
+        outputDir: File,
+        knownMimeType: String?,
+    ): ExtractedChunk = extractChunk(audioFile, chunk, outputDir)
 }
 
 data class ActiveJobState(
@@ -36,7 +48,7 @@ data class ActiveJobState(
 )
 
 /**
- * Coordinates chunk extraction, OpenRouter transcription, Room checkpointing,
+ * Coordinates pipelined chunk extraction, OpenRouter transcription, Room checkpointing,
  * resume-without-rebilling, and cleanup of temporary/cached audio files.
  */
 class TranscriptionCoordinator(
@@ -60,6 +72,7 @@ class TranscriptionCoordinator(
         val existingEntity = store.getTranscript(jobId)
         val createdAt = existingEntity?.createdAtMillis ?: nowMillis()
         val jobTempDir = File(tempRootDir, jobId)
+        val sourceAudioPath = audioFile.absolutePath
 
         var durationSeconds = existingEntity?.durationSeconds ?: 0.0
         var totalChunks = existingEntity?.totalChunks ?: 0
@@ -91,8 +104,10 @@ class TranscriptionCoordinator(
                 ),
             )
 
-            durationSeconds = audioPreparer.probeDurationSeconds(audioFile)
+            val probe = audioPreparer.probeAudio(audioFile)
+            durationSeconds = probe.durationSeconds
             val planned = ChunkPlanner.plan(durationSeconds)
+            val spanByIndex = planned.associateBy { it.index }
             totalChunks = planned.size
 
             val initialText = TranscriptAssembler.assemble(completedText)
@@ -100,7 +115,7 @@ class TranscriptionCoordinator(
                 TranscriptEntity(
                     id = jobId,
                     title = title,
-                    cachedAudioPath = audioFile.absolutePath,
+                    cachedAudioPath = sourceAudioPath,
                     durationSeconds = durationSeconds,
                     modelId = modelId,
                     status = JobStatus.RUNNING.name,
@@ -114,27 +129,11 @@ class TranscriptionCoordinator(
                 ),
             )
 
-            val missingSpans = planned.filter { !completedText.containsKey(it.index) }
-            val preparedChunks = mutableListOf<PreparedChunk>()
-            for (span in missingSpans) {
-                onProgress(
-                    ActiveJobState(
-                        jobId = jobId,
-                        title = title,
-                        modelId = modelId,
-                        completedChunks = completedText.size,
-                        totalChunks = totalChunks,
-                        statusLine = "Preparing part ${span.index + 1} of $totalChunks…",
-                        liveTranscript = TranscriptAssembler.assemble(completedText),
-                    ),
-                )
-                val extracted = audioPreparer.extractChunk(audioFile, span, jobTempDir)
-                fileToChunkIndex[extracted.file.absolutePath] = span.index
-                preparedChunks += PreparedChunk(span.index, extracted.file, extracted.mimeType)
-            }
+            val missingIndices = planned
+                .filter { !completedText.containsKey(it.index) }
+                .map { it.index }
 
-            val sourceAudioPath = audioFile.absolutePath
-            val safeCheckpointingApi = object : TranscriptionApi {
+            val checkpointingApi = object : TranscriptionApi {
                 override suspend fun checkKey(apiKey: String): KeyStatus = api.checkKey(apiKey)
 
                 override suspend fun listAvailableModels(apiKey: String): List<String> =
@@ -158,7 +157,6 @@ class TranscriptionCoordinator(
                         } else {
                             completedCosts[chunkIndex] = cost
                         }
-                        audioFile.delete()
                         val assembled = TranscriptAssembler.assemble(completedText)
                         store.upsertTranscript(
                             TranscriptEntity(
@@ -183,22 +181,48 @@ class TranscriptionCoordinator(
             }
 
             val runner = ChunkTranscriptionRunner(
-                api = safeCheckpointingApi,
+                api = checkpointingApi,
                 initialConcurrency = initialConcurrency,
                 delayFn = delayFn,
             )
-            val runReport = runner.run(
+            val runReport = runner.runPipelined(
                 apiKey = apiKey,
                 model = modelId,
-                chunks = preparedChunks,
+                chunkIndices = missingIndices,
+                totalChunks = totalChunks,
                 language = language,
+                prepareChunk = { index ->
+                    val span = spanByIndex.getValue(index)
+                    onProgress(
+                        ActiveJobState(
+                            jobId = jobId,
+                            title = title,
+                            modelId = modelId,
+                            completedChunks = completedText.size,
+                            totalChunks = totalChunks,
+                            statusLine = "Preparing part ${index + 1} of $totalChunks…",
+                            liveTranscript = TranscriptAssembler.assemble(completedText),
+                        ),
+                    )
+                    val extracted = audioPreparer.extractChunk(
+                        audioFile = audioFile,
+                        chunk = span,
+                        outputDir = jobTempDir,
+                        knownMimeType = probe.mimeType,
+                    )
+                    fileToChunkIndex[extracted.file.absolutePath] = span.index
+                    PreparedChunk(span.index, extracted.file, extracted.mimeType)
+                },
+                onChunkFinished = { prepared ->
+                    prepared.file.delete()
+                },
             ) { event ->
                 val liveText = TranscriptAssembler.assemble(completedText)
                 val statusLine = when (event) {
                     is ChunkEvent.Started ->
                         "Transcribing part ${event.index + 1} of $totalChunks…"
                     is ChunkEvent.Retrying ->
-                        "Part ${event.index + 1} of $totalChunks retrying in ${event.delaySeconds.toInt()}s…"
+                        "Part ${event.index + 1} retrying in ${event.delaySeconds.toInt()}s…"
                     is ChunkEvent.Completed ->
                         "Done ${completedText.size} of $totalChunks parts"
                     is ChunkEvent.Failed ->
@@ -259,7 +283,7 @@ class TranscriptionCoordinator(
                 TranscriptEntity(
                     id = jobId,
                     title = title,
-                    cachedAudioPath = audioFile.absolutePath,
+                    cachedAudioPath = sourceAudioPath,
                     durationSeconds = durationSeconds,
                     modelId = modelId,
                     status = JobStatus.CANCELLED.name,
@@ -280,7 +304,7 @@ class TranscriptionCoordinator(
             val failedEntity = TranscriptEntity(
                 id = jobId,
                 title = title,
-                cachedAudioPath = audioFile.absolutePath,
+                cachedAudioPath = sourceAudioPath,
                 durationSeconds = durationSeconds,
                 modelId = modelId,
                 status = if (completedText.isNotEmpty()) JobStatus.PARTIAL.name else JobStatus.FAILED.name,

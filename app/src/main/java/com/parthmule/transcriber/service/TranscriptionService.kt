@@ -17,6 +17,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.MainActivity
 import com.parthmule.transcriber.audio.AudioChunkExtractor
+import com.parthmule.transcriber.audio.AudioProbeInfo
 import com.parthmule.transcriber.audio.ExtractedChunk
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
@@ -54,8 +55,19 @@ class AndroidFileAudioPreparer(
     override fun probeDurationSeconds(audioFile: File): Double =
         extractor.probeDurationSeconds(Uri.fromFile(audioFile))
 
+    override fun probeAudio(audioFile: File): AudioProbeInfo =
+        extractor.probeAudio(Uri.fromFile(audioFile))
+
     override fun extractChunk(audioFile: File, chunk: AudioChunk, outputDir: File): ExtractedChunk =
         extractor.extractChunk(Uri.fromFile(audioFile), chunk, outputDir)
+
+    override fun extractChunk(
+        audioFile: File,
+        chunk: AudioChunk,
+        outputDir: File,
+        knownMimeType: String?,
+    ): ExtractedChunk =
+        extractor.extractChunk(Uri.fromFile(audioFile), chunk, outputDir, knownMimeType)
 }
 
 /**

@@ -48,9 +48,9 @@ data class ChunkRunReport(
 }
 
 /**
- * Runs prepared audio chunks against [TranscriptionApi] with adaptive concurrency:
- * starts at [initialConcurrency] (default 2) and automatically steps down to 1
- * on OpenRouter `402` in-flight budget holds or `429` rate limits.
+ * Runs audio chunks against [TranscriptionApi] with pipelined extraction and
+ * adaptive concurrency: starts at [initialConcurrency] (default 2) and automatically
+ * steps down to 1 on OpenRouter `402` concurrent credit holds or `429` rate limits.
  */
 class ChunkTranscriptionRunner(
     private val api: TranscriptionApi,
@@ -66,8 +66,29 @@ class ChunkTranscriptionRunner(
         chunks: List<PreparedChunk>,
         language: String? = "en",
         onEvent: (ChunkEvent) -> Unit = {},
+    ): ChunkRunReport {
+        val byIndex = chunks.associateBy { it.index }
+        return runPipelined(
+            apiKey = apiKey,
+            model = model,
+            chunkIndices = chunks.map { it.index },
+            totalChunks = chunks.size,
+            language = language,
+            prepareChunk = { index -> byIndex.getValue(index) },
+            onEvent = onEvent,
+        )
+    }
+
+    suspend fun runPipelined(
+        apiKey: String,
+        model: String,
+        chunkIndices: List<Int>,
+        totalChunks: Int = chunkIndices.size,
+        language: String? = "en",
+        prepareChunk: suspend (index: Int) -> PreparedChunk,
+        onChunkFinished: (PreparedChunk) -> Unit = {},
+        onEvent: (ChunkEvent) -> Unit = {},
     ): ChunkRunReport = coroutineScope {
-        val total = chunks.size
         val completed = ConcurrentHashMap<Int, String>()
         val failed = ConcurrentHashMap<Int, OpenRouterException>()
         val costs = ConcurrentHashMap<Int, Double?>()
@@ -76,38 +97,45 @@ class ChunkTranscriptionRunner(
         val concurrency = Semaphore(initialConcurrency.coerceAtLeast(1))
         val serialLock = Semaphore(1)
         val throttledToSerial = AtomicBoolean(false)
+        val inFlight = AtomicInteger(0)
 
-        val jobs = chunks.map { chunk ->
+        val jobs = chunkIndices.map { chunkIndex ->
             async {
                 val activePermit = if (throttledToSerial.get()) serialLock else concurrency
                 activePermit.withPermit {
                     if (throttledToSerial.get() && activePermit !== serialLock) {
                         serialLock.withPermit {
-                            processChunk(
+                            prepareAndProcess(
                                 apiKey = apiKey,
                                 model = model,
                                 language = language,
-                                chunk = chunk,
-                                total = total,
+                                chunkIndex = chunkIndex,
+                                total = totalChunks,
+                                prepareChunk = prepareChunk,
+                                onChunkFinished = onChunkFinished,
                                 completed = completed,
                                 failed = failed,
                                 costs = costs,
                                 hasMissingCost = hasMissingCost,
+                                inFlight = inFlight,
                                 onThrottle = { throttledToSerial.set(true) },
                                 onEvent = onEvent,
                             )
                         }
                     } else {
-                        processChunk(
+                        prepareAndProcess(
                             apiKey = apiKey,
                             model = model,
                             language = language,
-                            chunk = chunk,
-                            total = total,
+                            chunkIndex = chunkIndex,
+                            total = totalChunks,
+                            prepareChunk = prepareChunk,
+                            onChunkFinished = onChunkFinished,
                             completed = completed,
                             failed = failed,
                             costs = costs,
                             hasMissingCost = hasMissingCost,
+                            inFlight = inFlight,
                             onThrottle = { throttledToSerial.set(true) },
                             onEvent = onEvent,
                         )
@@ -119,8 +147,8 @@ class ChunkTranscriptionRunner(
 
         val totalCost = if (
             failed.isEmpty() &&
-            completed.size == total &&
-            total > 0 &&
+            completed.size == chunkIndices.size &&
+            chunkIndices.isNotEmpty() &&
             hasMissingCost.get() == 0
         ) {
             costs.values.filterNotNull().sum()
@@ -132,8 +160,54 @@ class ChunkTranscriptionRunner(
             completedChunks = completed.toMap(),
             failedChunks = failed.toMap(),
             totalCost = totalCost,
-            totalChunks = total,
+            totalChunks = totalChunks,
         )
+    }
+
+    private suspend fun prepareAndProcess(
+        apiKey: String,
+        model: String,
+        language: String?,
+        chunkIndex: Int,
+        total: Int,
+        prepareChunk: suspend (index: Int) -> PreparedChunk,
+        onChunkFinished: (PreparedChunk) -> Unit,
+        completed: ConcurrentHashMap<Int, String>,
+        failed: ConcurrentHashMap<Int, OpenRouterException>,
+        costs: ConcurrentHashMap<Int, Double?>,
+        hasMissingCost: AtomicInteger,
+        inFlight: AtomicInteger,
+        onThrottle: () -> Unit,
+        onEvent: (ChunkEvent) -> Unit,
+    ) {
+        val prepared = try {
+            prepareChunk(chunkIndex)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: OpenRouterException) {
+            failed[chunkIndex] = error
+            onEvent(ChunkEvent.Failed(chunkIndex, total, error))
+            return
+        }
+
+        try {
+            processChunk(
+                apiKey = apiKey,
+                model = model,
+                language = language,
+                chunk = prepared,
+                total = total,
+                completed = completed,
+                failed = failed,
+                costs = costs,
+                hasMissingCost = hasMissingCost,
+                inFlight = inFlight,
+                onThrottle = onThrottle,
+                onEvent = onEvent,
+            )
+        } finally {
+            onChunkFinished(prepared)
+        }
     }
 
     private suspend fun processChunk(
@@ -146,12 +220,14 @@ class ChunkTranscriptionRunner(
         failed: ConcurrentHashMap<Int, OpenRouterException>,
         costs: ConcurrentHashMap<Int, Double?>,
         hasMissingCost: AtomicInteger,
+        inFlight: AtomicInteger,
         onThrottle: () -> Unit,
         onEvent: (ChunkEvent) -> Unit,
     ) {
         onEvent(ChunkEvent.Started(chunk.index, total))
         var attempt = 0
         while (true) {
+            val concurrentAtCall = inFlight.incrementAndGet()
             try {
                 val result = api.transcribeChunk(
                     apiKey = apiKey,
@@ -175,8 +251,11 @@ class ChunkTranscriptionRunner(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: OpenRouterException) {
+                val isConcurrentCreditHold =
+                    error is OpenRouterException.InsufficientCredits && concurrentAtCall > 1
                 val retryable = error is OpenRouterException.InFlightBudget ||
-                    error is OpenRouterException.RateLimited
+                    error is OpenRouterException.RateLimited ||
+                    isConcurrentCreditHold
                 if (retryable) {
                     onThrottle()
                 }
@@ -201,6 +280,8 @@ class ChunkTranscriptionRunner(
                     ),
                 )
                 delayFn(cappedDelayMillis)
+            } finally {
+                inFlight.decrementAndGet()
             }
         }
     }
