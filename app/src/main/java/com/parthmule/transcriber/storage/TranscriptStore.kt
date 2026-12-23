@@ -1,6 +1,7 @@
 package com.parthmule.transcriber.storage
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 interface TranscriptStore {
@@ -44,6 +45,8 @@ interface TranscriptStore {
     suspend fun getTranscript(id: String): TranscriptEntity?
     suspend fun getTranscriptsByIds(ids: List<String>): List<TranscriptEntity> =
         ids.mapNotNull { getTranscript(it) }.sortedByDescending { it.createdAtMillis }
+    suspend fun getCachedAudioPaths(): List<String> =
+        observeTranscripts().first().mapNotNull { it.cachedAudioPath }
     suspend fun upsertTranscript(entity: TranscriptEntity)
     suspend fun deleteTranscript(id: String)
     suspend fun deleteTranscripts(ids: List<String>): List<String> {
@@ -95,6 +98,8 @@ class RoomTranscriptStore(
         if (ids.isEmpty()) return emptyList()
         return dao.getByIds(ids)
     }
+
+    override suspend fun getCachedAudioPaths(): List<String> = dao.getCachedAudioPaths()
 
     override suspend fun upsertTranscript(entity: TranscriptEntity) = dao.upsertTranscript(entity)
 

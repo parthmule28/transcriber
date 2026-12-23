@@ -8,9 +8,10 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
-/** Transcripts a recording or transcription is writing to right now. */
+/** Transcripts a recording, import or transcription is writing to right now. */
 internal fun activeTranscriptIds(): Set<String> = setOfNotNull(
     RecordingServiceState.activeRecording.value?.recordingId,
+    audioImporter.active.value?.id,
     TranscriptionServiceState.activeJob.value?.jobId,
 )
 
@@ -66,4 +67,23 @@ internal suspend fun runRecovery(vararg steps: suspend () -> Unit): Boolean {
         }
     }
     return succeeded
+}
+
+/**
+ * Deletes imported audio that no transcript refers to, left when the app died during a copy.
+ *
+ * The order matters: an import is active before its file exists, and is listed before it stops
+ * being active. Reading the files, then the active IDs, then the rows cannot miss one.
+ */
+internal suspend fun pruneOrphanedImports(
+    store: TranscriptStore,
+    pendingDir: File,
+    activeIds: () -> Set<String> = ::activeTranscriptIds,
+) {
+    val files = pendingDir.listFiles { file -> file.extension == "audio" } ?: return
+    val active = activeIds()
+    val referenced = store.getCachedAudioPaths().map { File(it).name }.toSet()
+    for (file in files) {
+        if (file.nameWithoutExtension !in active && file.name !in referenced) file.delete()
+    }
 }

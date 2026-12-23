@@ -143,4 +143,61 @@ class TranscriptMaintenanceTest {
 
         assertEquals("RIFF", String(wav.readBytes(), 0, 4, Charsets.US_ASCII))
     }
+
+    @Test
+    fun prune_removesOnlyImportsNothingRefersTo() = runTest {
+        val pending = File(root, "pending").apply { mkdirs() }
+        fun file(name: String) = File(pending, name).apply { writeText("audio") }
+        val orphan = file("orphan.audio")
+        val leftover = file("finished.audio")
+        val copying = file("copying.audio")
+        val failed = file("failed.audio")
+        val other = file("notes.txt")
+        add("failed", JobStatus.FAILED, audio = failed)
+        add("finished", JobStatus.COMPLETED)
+        store.upsertTranscript(store.getTranscript("finished")!!.copy(cachedAudioPath = null))
+
+        pruneOrphanedImports(store, pending, { setOf("copying") })
+
+        assertFalse(orphan.exists())
+        assertFalse("its transcript no longer needs it", leftover.exists())
+        assertTrue("still being copied", copying.exists())
+        assertTrue("needed to resume", failed.exists())
+        assertTrue(other.exists())
+        assertEquals(failed.absolutePath, store.getTranscript("failed")!!.cachedAudioPath)
+    }
+
+    @Test
+    fun prune_keepsAnImportThatFinishesMeanwhile() = runTest {
+        val pending = File(root, "pending").apply { mkdirs() }
+        val audio = File(pending, "import.audio").apply { writeText("audio") }
+        var copying = true
+        val finishing = object : TranscriptStore by store {
+            override suspend fun getCachedAudioPaths(): List<String> {
+                val before = store.getCachedAudioPaths()
+                add("import", JobStatus.RECORDED, audio = audio)
+                copying = false
+                return before
+            }
+        }
+
+        pruneOrphanedImports(finishing, pending, { if (copying) setOf("import") else emptySet() })
+
+        assertTrue(audio.exists())
+    }
+
+    @Test
+    fun prune_keepsACopyThatStartsMeanwhile() = runTest {
+        val pending = File(root, "pending").apply { mkdirs() }
+        val starting = File(pending, "starting.audio")
+
+        pruneOrphanedImports(store, pending, { emptySet<String>().also { starting.writeText("audio") } })
+
+        assertTrue(starting.exists())
+    }
+
+    @Test
+    fun prune_withoutAPendingFolder_doesNothing() = runTest {
+        pruneOrphanedImports(store, File(root, "missing"), { emptySet() })
+    }
 }
