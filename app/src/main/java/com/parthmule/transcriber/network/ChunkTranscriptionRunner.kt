@@ -11,6 +11,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
@@ -41,11 +42,15 @@ data class ChunkRunReport(
     val failedChunks: Map<Int, OpenRouterException>,
     val totalCost: Double?,
     val totalChunks: Int,
+    val fatalError: OpenRouterException? = null,
 ) {
     val isComplete: Boolean
         get() = failedChunks.isEmpty() && completedChunks.size == totalChunks
 
     fun assembledTranscript(): String = TranscriptAssembler.assemble(completedChunks)
+
+    fun primaryError(): OpenRouterException? =
+        fatalError ?: failedChunks.entries.minByOrNull { it.key }?.value
 }
 
 /**
@@ -53,7 +58,7 @@ data class ChunkRunReport(
  * pipeline (`Channel(capacity = 2)`):
  *
  * - One dedicated producer extracts chunks sequentially (ideal for reusing a single
- *   `MediaExtractor`) without ever waiting on the upload [serialLock].
+ *   `MediaExtractor`) without ever waiting on `uploadGate`.
  * - Consumer workers upload chunks concurrently starting at [initialConcurrency]
  *   (default 2), automatically stepping down to 1 on `402` concurrent credit holds
  *   or `429` rate limits.
@@ -113,6 +118,7 @@ class ChunkTranscriptionRunner(
         }
         val throttledToSerial = AtomicBoolean(false)
         val inFlight = AtomicInteger(0)
+        val fatalError = AtomicReference<OpenRouterException?>(null)
         val childCancellation = AtomicReference<CancellationException?>(null)
 
         val channel = Channel<PreparedChunk>(
@@ -123,19 +129,40 @@ class ChunkTranscriptionRunner(
         val producer = launch {
             try {
                 for (chunkIndex in chunkIndices) {
+                    if (fatalError.get() != null) break
                     val prepared = try {
                         prepareChunk(chunkIndex)
                     } catch (cancelled: CancellationException) {
-                        childCancellation.compareAndSet(null, cancelled)
+                        if (fatalError.get() == null) {
+                            childCancellation.compareAndSet(null, cancelled)
+                        }
                         throw cancelled
                     } catch (error: OpenRouterException) {
                         failed[chunkIndex] = error
                         onEvent(ChunkEvent.Failed(chunkIndex, totalChunks, error))
                         continue
                     }
-                    channel.send(prepared)
+                    try {
+                        channel.send(prepared)
+                    } catch (_: ClosedSendChannelException) {
+                        onChunkFinished(prepared)
+                        break
+                    } catch (cancelled: CancellationException) {
+                        onChunkFinished(prepared)
+                        if (fatalError.get() == null) {
+                            childCancellation.compareAndSet(null, cancelled)
+                        }
+                        throw cancelled
+                    }
                 }
             } finally {
+                channel.close()
+            }
+        }
+
+        fun onFatalError(error: OpenRouterException) {
+            if (fatalError.compareAndSet(null, error)) {
+                producer.cancel()
                 channel.close()
             }
         }
@@ -144,6 +171,7 @@ class ChunkTranscriptionRunner(
             launch {
                 for (prepared in channel) {
                     try {
+                        if (fatalError.get() != null) continue
                         processChunk(
                             apiKey = apiKey,
                             model = model,
@@ -158,6 +186,7 @@ class ChunkTranscriptionRunner(
                             uploadGate = uploadGate,
                             throttledToSerial = throttledToSerial,
                             tryRetirePermit = ::tryRetirePermit,
+                            onFatalError = ::onFatalError,
                             onEvent = onEvent,
                         )
                     } catch (cancelled: CancellationException) {
@@ -198,6 +227,7 @@ class ChunkTranscriptionRunner(
             failedChunks = failed.toMap(),
             totalCost = totalCost,
             totalChunks = totalChunks,
+            fatalError = fatalError.get(),
         )
     }
 
@@ -215,6 +245,7 @@ class ChunkTranscriptionRunner(
         uploadGate: Semaphore,
         throttledToSerial: AtomicBoolean,
         tryRetirePermit: () -> Boolean,
+        onFatalError: (OpenRouterException) -> Unit,
         onEvent: (ChunkEvent) -> Unit,
     ) {
         onEvent(ChunkEvent.Started(chunk.index, total))
@@ -257,6 +288,12 @@ class ChunkTranscriptionRunner(
                 if (!retryable || attempt >= maxRetries) {
                     failed[chunk.index] = error
                     onEvent(ChunkEvent.Failed(chunk.index, total, error))
+                    val isFatalJobError = error is OpenRouterException.InvalidKey ||
+                        error is OpenRouterException.Forbidden ||
+                        (error is OpenRouterException.InsufficientCredits && !isConcurrentCreditHold)
+                    if (isFatalJobError) {
+                        onFatalError(error)
+                    }
                     return
                 }
                 retryError = error

@@ -173,6 +173,7 @@ class OpenRouterClient(
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (continuation.isCancelled) return
+                    runCatching { Log.w(TAG, "http io failure io=${e.javaClass.simpleName}") }
                     val mapped = if (e is SocketTimeoutException) {
                         OpenRouterException.Timeout(statusCode = null)
                     } else {

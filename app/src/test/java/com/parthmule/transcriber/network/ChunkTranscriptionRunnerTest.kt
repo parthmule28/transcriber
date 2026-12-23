@@ -247,4 +247,48 @@ class ChunkTranscriptionRunnerTest {
         assertEquals(1, attemptsByChunk[3]?.get())
         assertEquals(1, attemptsByChunk[4]?.get())
     }
+
+    @Test
+    fun invalidKey_failsFastWithoutPreparingOrUploadingRemainingChunks() = runTest {
+        val preparedIndices = ConcurrentHashMap.newKeySet<Int>()
+        val finishedIndices = ConcurrentHashMap.newKeySet<Int>()
+        val uploadedIndices = ConcurrentHashMap.newKeySet<Int>()
+
+        val api = FakeTranscriptionApi { index ->
+            uploadedIndices.add(index)
+            when (index) {
+                0 -> throw OpenRouterException.InvalidKey()
+                1 -> throw OpenRouterException.NetworkFailure()
+                else -> ChunkTranscriptionResult("Part $index", TranscriptionUsage(10.0, 0.001), "g$index")
+            }
+        }
+
+        val runner = ChunkTranscriptionRunner(
+            api = api,
+            initialConcurrency = 2,
+            delayFn = { delay(it) },
+        )
+        val report = runner.runPipelined(
+            apiKey = "sk-or-v1-expired",
+            model = "openai/whisper-large-v3-turbo",
+            chunkIndices = (0..9).toList(),
+            prepareChunk = { index ->
+                if (index >= 2) {
+                    delay(100L)
+                }
+                preparedIndices.add(index)
+                PreparedChunk(index, File("chunk_$index.m4a"), "audio/mp4")
+            },
+            onChunkFinished = { prepared ->
+                finishedIndices.add(prepared.index)
+            },
+        )
+
+        assertFalse(report.isComplete)
+        assertTrue(report.fatalError is OpenRouterException.InvalidKey)
+        assertTrue(report.primaryError() is OpenRouterException.InvalidKey)
+        assertTrue((2..9).none { it in uploadedIndices })
+        assertTrue(preparedIndices.size < 10)
+        assertEquals(preparedIndices.toSet(), finishedIndices.toSet())
+    }
 }

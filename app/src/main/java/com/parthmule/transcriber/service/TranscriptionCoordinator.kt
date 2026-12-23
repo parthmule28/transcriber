@@ -268,7 +268,7 @@ class TranscriptionCoordinator(
                 } else {
                     null
                 }
-                val errorMessage = runReport.failedChunks.values.firstOrNull()?.userMessage
+                val errorMessage = runReport.primaryError()?.userMessage
                 val remainingCachedPath = if (isComplete) {
                     audioFile.delete()
                     null
