@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.parthmule.transcriber.BuildConfig
 import com.parthmule.transcriber.data.ApiKeyStore
+import com.parthmule.transcriber.data.CuratedChatModels
 import com.parthmule.transcriber.data.CuratedLanguages
 import com.parthmule.transcriber.data.CuratedSttModels
 import com.parthmule.transcriber.network.OpenRouterException
@@ -89,6 +89,7 @@ fun SettingsScreen(
     var showKey by remember { mutableStateOf(false) }
     var zdrAcknowledged by remember { mutableStateOf(apiKeyStore.isZdrAcknowledged()) }
     var selectedModelId by remember { mutableStateOf(apiKeyStore.selectedModelId()) }
+    var selectedChatModelId by remember { mutableStateOf(apiKeyStore.selectedChatModelId()) }
     var selectedLanguageCode by remember { mutableStateOf(apiKeyStore.selectedLanguageCode()) }
     var showLanguagePicker by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -335,7 +336,7 @@ fun SettingsScreen(
             }
 
             Text(
-                text = "Model",
+                text = "Transcription Model",
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.primary,
                 modifier = Modifier.padding(start = 8.dp, top = 12.dp),
@@ -347,42 +348,16 @@ fun SettingsScreen(
             ) {
                 Column {
                     CuratedSttModels.ALL.forEachIndexed { index, model ->
-                        val selected = model.id == selectedModelId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    selectedModelId = model.id
-                                    apiKeyStore.setSelectedModelId(model.id)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = selected,
-                                onClick = {
-                                    selectedModelId = model.id
-                                    apiKeyStore.setSelectedModelId(model.id)
-                                },
-                            )
-                            Column(modifier = Modifier.padding(start = 8.dp)) {
-                                Text(
-                                    text = model.displayName,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                                Text(
-                                    text = model.priceHint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        if (index < CuratedSttModels.ALL.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                color = colors.outlineVariant,
-                            )
-                        }
+                        ModelRow(
+                            name = model.displayName,
+                            details = model.priceHint,
+                            selected = model.id == selectedModelId,
+                            onSelect = {
+                                selectedModelId = model.id
+                                apiKeyStore.setSelectedModelId(model.id)
+                            },
+                            showDivider = index < CuratedSttModels.ALL.lastIndex,
+                        )
                     }
                 }
             }
@@ -422,6 +397,39 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.primary,
                     )
+                }
+            }
+
+            Text(
+                text = "AI Model (Summary & Chat)",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.primary,
+                modifier = Modifier.padding(start = 8.dp, top = 12.dp),
+            )
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
+            ) {
+                Column {
+                    Text(
+                        text = "Transcript text is sent to this model only when you ask for a summary or translation.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                    )
+                    CuratedChatModels.ALL.forEachIndexed { index, model ->
+                        ModelRow(
+                            name = model.displayName,
+                            details = "${model.priceHint} · ${model.contextLabel}",
+                            selected = model.id == selectedChatModelId,
+                            onSelect = {
+                                selectedChatModelId = model.id
+                                apiKeyStore.setSelectedChatModelId(model.id)
+                            },
+                            showDivider = index < CuratedChatModels.ALL.lastIndex,
+                        )
+                    }
                 }
             }
 
@@ -482,6 +490,34 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+}
+
+@Composable
+private fun ModelRow(
+    name: String,
+    details: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    showDivider: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Column {
+            Text(text = name, style = MaterialTheme.typography.bodyLarge)
+            Text(text = details, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+    }
+    if (showDivider) {
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
     }
 }
 

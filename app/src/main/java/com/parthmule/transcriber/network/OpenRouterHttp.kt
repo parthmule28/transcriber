@@ -2,7 +2,7 @@ package com.parthmule.transcriber.network
 
 import android.util.Log
 import java.io.IOException
-import java.net.SocketTimeoutException
+import java.io.InterruptedIOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
 import okhttp3.Callback
@@ -33,20 +34,15 @@ internal class OpenRouterHttp(private val httpClient: OkHttpClient) {
                 override fun onFailure(call: Call, e: IOException) {
                     if (continuation.isCancelled) return
                     runCatching { Log.w(TAG, "http io failure io=${e.javaClass.simpleName}") }
-                    val mapped = if (e is SocketTimeoutException) {
-                        OpenRouterException.Timeout(statusCode = null)
-                    } else {
-                        OpenRouterException.NetworkFailure()
-                    }
-                    continuation.resumeWithException(mapped)
+                    continuation.resumeWithException(mapIoError(e))
                 }
 
                 override fun onResponse(call: Call, response: Response) {
                     response.use { res ->
                         val bodyText = try {
                             res.body?.string().orEmpty()
-                        } catch (_: IOException) {
-                            continuation.resumeWithException(OpenRouterException.NetworkFailure())
+                        } catch (e: IOException) {
+                            continuation.resumeWithException(mapIoError(e))
                             return
                         }
 
@@ -65,6 +61,14 @@ internal class OpenRouterHttp(private val httpClient: OkHttpClient) {
             })
         }
 
+    /** [InterruptedIOException] covers every kind of OkHttp timeout. */
+    private fun mapIoError(e: IOException): OpenRouterException =
+        if (e is InterruptedIOException) {
+            OpenRouterException.Timeout(statusCode = null)
+        } else {
+            OpenRouterException.NetworkFailure()
+        }
+
     private fun mapHttpError(
         statusCode: Int,
         bodyText: String,
@@ -80,7 +84,9 @@ internal class OpenRouterHttp(private val httpClient: OkHttpClient) {
             401 -> OpenRouterException.InvalidKey()
             402 -> OpenRouterException.InsufficientCredits()
             403 -> OpenRouterException.Forbidden()
-            408 -> OpenRouterException.Timeout(statusCode)
+            404 -> OpenRouterException.ModelUnavailable()
+            // 504 and 524 come from gateways whose provider may have finished, and billed, the work.
+            408, 504, 524 -> OpenRouterException.Timeout(statusCode)
             429 -> OpenRouterException.RateLimited(retryAfterSeconds = retryAfter)
             in 500..599 -> OpenRouterException.ProviderFailure(statusCode)
             else -> OpenRouterException.ProviderFailure(statusCode)
@@ -127,6 +133,9 @@ internal fun JsonObject.stringOrNull(key: String): String? =
 
 internal fun JsonObject.doubleOrNull(key: String): Double? =
     (this[key] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() }
+
+internal fun JsonObject.intOrNull(key: String): Int? =
+    (this[key] as? JsonPrimitive)?.intOrNull
 
 internal fun JsonObject.booleanOrNull(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.booleanOrNull

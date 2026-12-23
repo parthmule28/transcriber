@@ -126,6 +126,32 @@ class ApiKeyStoreTest {
     }
 
     @Test
+    fun selectedChatModel_defaultsAndPersistsSeparatelyFromTranscription() {
+        val prefs = InMemoryKeyValueStore()
+        val store = ApiKeyStore(prefs, ReversingFakeCipher())
+        assertEquals("deepseek/deepseek-v4.1-flash", store.selectedChatModelId())
+
+        store.setSelectedChatModelId("tencent/hy4-flash")
+
+        assertEquals("tencent/hy4-flash", ApiKeyStore(prefs, ReversingFakeCipher()).selectedChatModelId())
+        assertEquals(CuratedSttModels.DEFAULT_MODEL_ID, store.selectedModelId())
+    }
+
+    @Test
+    fun selectedChatModel_removedModelRevertsToDefault() {
+        val prefs = InMemoryKeyValueStore()
+        prefs.putString("selected_chat_model_id", "retired/model")
+
+        assertEquals(CuratedChatModels.DEFAULT_MODEL_ID, ApiKeyStore(prefs, ReversingFakeCipher()).selectedChatModelId())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun selectedChatModel_rejectsTranscriptionModels() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.setSelectedChatModelId(CuratedSttModels.DEFAULT_MODEL_ID)
+    }
+
+    @Test
     fun selectedLanguage_defaultsToAutoDetect() {
         val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
 
