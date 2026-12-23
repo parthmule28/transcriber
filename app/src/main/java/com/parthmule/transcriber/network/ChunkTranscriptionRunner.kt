@@ -5,6 +5,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.pow
@@ -103,6 +104,7 @@ class ChunkTranscriptionRunner(
         val serialLock = Semaphore(1)
         val throttledToSerial = AtomicBoolean(false)
         val inFlight = AtomicInteger(0)
+        val childCancellation = AtomicReference<CancellationException?>(null)
         val workerCount = initialConcurrency.coerceAtLeast(1)
 
         val channel = Channel<PreparedChunk>(
@@ -116,6 +118,7 @@ class ChunkTranscriptionRunner(
                     val prepared = try {
                         prepareChunk(chunkIndex)
                     } catch (cancelled: CancellationException) {
+                        childCancellation.compareAndSet(null, cancelled)
                         throw cancelled
                     } catch (error: OpenRouterException) {
                         failed[chunkIndex] = error
@@ -166,6 +169,10 @@ class ChunkTranscriptionRunner(
                                 onEvent = onEvent,
                             )
                         }
+                    } catch (cancelled: CancellationException) {
+                        childCancellation.compareAndSet(null, cancelled)
+                        producer.cancel()
+                        throw cancelled
                     } finally {
                         onChunkFinished(prepared)
                     }
@@ -181,6 +188,8 @@ class ChunkTranscriptionRunner(
             consumers.forEach { it.cancel() }
             throw cancelled
         }
+
+        childCancellation.get()?.let { throw it }
 
         val totalCost = if (
             failed.isEmpty() &&
