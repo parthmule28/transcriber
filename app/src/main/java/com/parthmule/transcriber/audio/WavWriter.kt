@@ -73,6 +73,26 @@ class WavWriter(
         private const val BYTES_PER_SAMPLE = 2
         private const val BITS_PER_SAMPLE = 16
 
+        /**
+         * Writes the header of a recording whose process was killed before [close], which
+         * leaves it blank and the audio unreadable. Other files are left alone.
+         */
+        fun repairHeader(
+            file: File,
+            sampleRate: Int = PcmResampler.TARGET_SAMPLE_RATE,
+            channels: Int = 1,
+        ) {
+            if (file.length() <= HEADER_SIZE_BYTES) return
+            RandomAccessFile(file, "rw").use { raf ->
+                val header = ByteArray(HEADER_SIZE_BYTES)
+                raf.readFully(header)
+                if (header.any { it != 0.toByte() }) return
+                val dataBytes = (raf.length() - HEADER_SIZE_BYTES).toInt()
+                raf.seek(0L)
+                raf.write(buildHeader(dataBytes - dataBytes % BYTES_PER_SAMPLE, sampleRate, channels))
+            }
+        }
+
         fun buildHeader(
             dataSizeBytes: Int,
             sampleRate: Int,

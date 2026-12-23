@@ -196,3 +196,16 @@ internal fun paragraphOffset(text: String, paragraphs: List<String>, index: Int)
     }
     return offset
 }
+
+/** Label for continuing an unfinished job. Live segments are replaced, so they are never "resumed". */
+internal fun retryLabel(
+    status: String,
+    completedChunks: Int,
+    totalChunks: Int,
+    hasLiveSegments: Boolean,
+): String = when {
+    status == JobStatus.RECORDED.name -> "Transcribe now"
+    hasLiveSegments -> "Transcribe full recording"
+    completedChunks > 0 -> "Resume ($completedChunks/$totalChunks done)"
+    else -> "Retry Transcription"
+}

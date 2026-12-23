@@ -41,6 +41,10 @@ class InMemoryTranscriptStore : TranscriptStore {
             chunks[jobId]?.values?.sortedBy { it.chunkIndex }.orEmpty()
         }
 
+    override suspend fun deleteChunks(jobId: String) {
+        mutex.withLock { chunks.remove(jobId) }
+    }
+
     override suspend fun saveChunk(jobId: String, chunkIndex: Int, text: String, cost: Double?) {
         mutex.withLock {
             val map = chunks.getOrPut(jobId) { mutableMapOf() }

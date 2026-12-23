@@ -17,6 +17,18 @@ import org.junit.Test
 class TranscriptFormattingTest {
 
     @Test
+    fun retryLabel_onlyPromisesToResumeWhenPartsAreKept() {
+        fun label(status: JobStatus, done: Int, total: Int, live: Boolean = false) =
+            retryLabel(status.name, done, total, hasLiveSegments = live)
+
+        assertEquals("Transcribe now", label(JobStatus.RECORDED, 0, 0))
+        assertEquals("Resume (2/5 done)", label(JobStatus.PARTIAL, 2, 5))
+        assertEquals("Retry Transcription", label(JobStatus.FAILED, 0, 5))
+        assertEquals("Transcribe full recording", label(JobStatus.PARTIAL, 40, 50, live = true))
+        assertEquals("Transcribe full recording", label(JobStatus.CANCELLED, 40, 50, live = true))
+    }
+
+    @Test
     fun canTranscribeFromScratch_coversFinishedAndInterruptedJobsWithSavedParts() {
         assertTrue(canTranscribeFromScratch(JobStatus.COMPLETED.name, completedChunks = 2))
         for (status in listOf(JobStatus.PARTIAL, JobStatus.CANCELLED, JobStatus.FAILED)) {
