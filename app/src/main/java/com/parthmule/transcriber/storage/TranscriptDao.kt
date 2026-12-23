@@ -37,6 +37,9 @@ interface TranscriptDao {
     @Query("UPDATE transcripts SET title = :title, updatedAtMillis = :updatedAtMillis WHERE id = :id")
     suspend fun updateTitle(id: String, title: String, updatedAtMillis: Long)
 
+    @Query("UPDATE transcripts SET transcriptText = :transcriptText, updatedAtMillis = :updatedAtMillis WHERE id = :id")
+    suspend fun updateTranscriptText(id: String, transcriptText: String, updatedAtMillis: Long)
+
     @Query("SELECT * FROM transcripts WHERE id = :id LIMIT 1")
     fun observeById(id: String): Flow<TranscriptEntity?>
 

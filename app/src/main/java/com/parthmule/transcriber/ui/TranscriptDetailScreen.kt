@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.parthmule.transcriber.data.CuratedSttModels
+import com.parthmule.transcriber.domain.TranscriptAssembler
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
 import java.io.File
@@ -89,6 +90,9 @@ private data class ReaderSearchState(
 fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
+    draft: TranscriptDraft,
+    loadChunks: suspend () -> Map<Int, String>,
+    onSaveText: suspend (String) -> Unit,
     onBack: () -> Unit,
     onRename: (TranscriptEntity, String) -> Unit,
     onRetry: (TranscriptEntity) -> Unit,
@@ -103,6 +107,7 @@ fun TranscriptDetailScreen(
 
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRetranscribe by remember { mutableStateOf(false) }
+    var confirmResume by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf(transcript.title) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -197,6 +202,45 @@ fun TranscriptDetailScreen(
 
     val colors = MaterialTheme.colorScheme
 
+    if (draft.jobId == transcript.id) {
+        TranscriptEditor(
+            draft = draft,
+            savedText = transcript.transcriptText,
+            fontSizeSp = fontSizeSp,
+            onSave = {
+                scope.launch {
+                    onSaveText(draft.text.trim())
+                    draft.clear()
+                }
+            },
+            onClose = draft::clear,
+        )
+        return
+    }
+
+    if (confirmResume) {
+        AlertDialog(
+            onDismissRequest = { confirmResume = false },
+            title = { Text("Replace your edits?") },
+            text = { Text("Continuing rebuilds this transcript from the original transcription, so your edits will be lost.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmResume = false
+                        onRetry(transcript)
+                    },
+                ) {
+                    Text("Continue")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResume = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (renameOpen) {
         val trimmedDraft = renameDraft.trim()
         AlertDialog(
@@ -287,7 +331,7 @@ fun TranscriptDetailScreen(
                         text = transcript.title,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.clickable(onClickLabel = "Rename") {
                             renameDraft = transcript.title
                             renameOpen = true
                         },
@@ -302,18 +346,16 @@ fun TranscriptDetailScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            renameDraft = transcript.title
-                            renameOpen = true
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Edit,
-                            contentDescription = "Rename",
-                        )
-                    }
                     if (transcript.transcriptText.isNotBlank()) {
+                        IconButton(
+                            onClick = { draft.start(transcript.id, transcript.transcriptText) },
+                            enabled = transcript.status != JobStatus.RUNNING.name,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit transcript",
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 if (searchOpen) {
@@ -495,7 +537,14 @@ fun TranscriptDetailScreen(
 
                         if (canRetry) {
                             Button(
-                                onClick = { onRetry(transcript) },
+                                onClick = {
+                                    scope.launch {
+                                        val edited = withContext(Dispatchers.Default) {
+                                            TranscriptAssembler.isEdited(transcript.transcriptText, loadChunks())
+                                        }
+                                        if (edited) confirmResume = true else onRetry(transcript)
+                                    }
+                                },
                                 enabled = !isJobRunning,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {

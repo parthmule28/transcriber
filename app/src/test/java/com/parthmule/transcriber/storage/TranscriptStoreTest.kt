@@ -50,4 +50,38 @@ class TranscriptStoreTest {
         assertNull(store.getTranscript("job-1"))
         assertTrue(store.getCompletedChunks("job-1").isEmpty())
     }
+
+    @Test
+    fun updateTranscriptText_changesOnlyTextAndTimestamp() = runTest {
+        val store = InMemoryTranscriptStore()
+        val original = entity("job-1", createdAt = 1000L, text = "Helo Mom").copy(totalCost = 0.01)
+        store.upsertTranscript(original)
+        store.saveChunk("job-1", 0, "Helo Mom", 0.01)
+
+        store.updateTranscriptText("job-1", "Hello Mum", updatedAtMillis = 5000L)
+
+        assertEquals(
+            original.copy(transcriptText = "Hello Mum", updatedAtMillis = 5000L),
+            store.getTranscript("job-1"),
+        )
+        assertEquals(listOf("Helo Mom"), store.getCompletedChunks("job-1").map { it.text })
+    }
+
+    @Test
+    fun updateTranscriptText_isUsedBySearch() = runTest {
+        val store = InMemoryTranscriptStore()
+        store.upsertTranscript(entity("job-1", createdAt = 1000L, text = "misheard"))
+
+        store.updateTranscriptText("job-1", "corrected", updatedAtMillis = 5000L)
+
+        assertEquals(listOf("job-1"), store.searchSummaries("corrected").first().map { it.id })
+        assertTrue(store.searchSummaries("misheard").first().isEmpty())
+    }
+
+    @Test
+    fun updateTranscriptText_doesNotRecreateDeletedTranscript() = runTest {
+        val store = InMemoryTranscriptStore()
+        store.updateTranscriptText("gone", "text", updatedAtMillis = 5000L)
+        assertNull(store.getTranscript("gone"))
+    }
 }
