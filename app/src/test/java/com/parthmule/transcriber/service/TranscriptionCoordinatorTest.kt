@@ -1,0 +1,193 @@
+package com.parthmule.transcriber.service
+
+import com.parthmule.transcriber.audio.ExtractedChunk
+import com.parthmule.transcriber.domain.AudioChunk
+import com.parthmule.transcriber.network.ChunkTranscriptionResult
+import com.parthmule.transcriber.network.KeyStatus
+import com.parthmule.transcriber.network.TranscriptionApi
+import com.parthmule.transcriber.network.TranscriptionUsage
+import com.parthmule.transcriber.storage.InMemoryTranscriptStore
+import com.parthmule.transcriber.storage.JobStatus
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class FakeAudioPreparer(
+    private val durationSeconds: Double,
+) : AudioSourcePreparer {
+    val extractedIndices = mutableListOf<Int>()
+
+    override fun probeDurationSeconds(audioFile: File): Double = durationSeconds
+
+    override fun extractChunk(audioFile: File, chunk: AudioChunk, outputDir: File): ExtractedChunk {
+        outputDir.mkdirs()
+        extractedIndices += chunk.index
+        val out = File(outputDir, "chunk_${chunk.index}.m4a").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        return ExtractedChunk(chunk.index, out, "audio/mp4")
+    }
+}
+
+private class RecordingTranscriptionApi(
+    private val handler: suspend (index: Int) -> ChunkTranscriptionResult,
+) : TranscriptionApi {
+    val requestedIndices = CopyOnWriteArrayList<Int>()
+
+    override suspend fun checkKey(apiKey: String): KeyStatus = KeyStatus("k", 5.0, 0.0, true)
+
+    override suspend fun listAvailableModels(apiKey: String): List<String> =
+        listOf("openai/whisper-large-v3-turbo")
+
+    override suspend fun transcribeChunk(
+        apiKey: String,
+        audioFile: File,
+        mimeType: String,
+        model: String,
+        language: String?,
+    ): ChunkTranscriptionResult {
+        val index = audioFile.name.removePrefix("chunk_").removeSuffix(".m4a").toInt()
+        requestedIndices += index
+        return handler(index)
+    }
+}
+
+class TranscriptionCoordinatorTest {
+
+    @Test
+    fun fullMultiChunkJob_savesCheckpointsAssemblesTextAndDeletesAudioCopy() = runTest {
+        val tempRoot = Files.createTempDirectory("coord_full_").toFile()
+        val cachedAudio = File(tempRoot, "source.audio").apply { writeText("audio") }
+        try {
+            val store = InMemoryTranscriptStore()
+            val preparer = FakeAudioPreparer(durationSeconds = 560.0) // 2 chunks
+            val api = RecordingTranscriptionApi { index ->
+                if (index == 0) {
+                    ChunkTranscriptionResult("We left early yesterday morning.", TranscriptionUsage(300.0, 0.001), "g0")
+                } else {
+                    ChunkTranscriptionResult("Yesterday morning, we visited Mom.", TranscriptionUsage(262.0, 0.002), "g1")
+                }
+            }
+
+            val coordinator = TranscriptionCoordinator(
+                store = store,
+                api = api,
+                audioPreparer = preparer,
+                tempRootDir = File(tempRoot, "chunks"),
+                delayFn = {},
+            )
+
+            val result = coordinator.runJob(
+                jobId = "job-1",
+                title = "Call with Mom",
+                audioFile = cachedAudio,
+                apiKey = "sk-or-v1-test",
+                modelId = "openai/whisper-large-v3-turbo",
+            )
+
+            assertEquals(JobStatus.COMPLETED.name, result.status)
+            assertEquals("We left early yesterday morning, we visited Mom.", result.transcriptText)
+            assertEquals(2, result.completedChunks)
+            assertEquals(2, result.totalChunks)
+            assertEquals(0.003, result.totalCost!!, 0.00001)
+            assertNull(result.cachedAudioPath)
+            assertFalse(cachedAudio.exists())
+            assertEquals(2, store.getCompletedChunks("job-1").size)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resumingPartialJob_skipsCompletedChunksAndNeverRebillsThem() = runTest {
+        val tempRoot = Files.createTempDirectory("coord_resume_").toFile()
+        val cachedAudio = File(tempRoot, "source.audio").apply { writeText("audio") }
+        try {
+            val store = InMemoryTranscriptStore()
+            store.saveChunk("job-resume", 0, "Already finished part one.", 0.001)
+
+            val preparer = FakeAudioPreparer(durationSeconds = 560.0) // 2 chunks: 0 and 1
+            val api = RecordingTranscriptionApi { index ->
+                ChunkTranscriptionResult("Finished part ${index + 1}.", TranscriptionUsage(260.0, 0.002), "g$index")
+            }
+
+            val coordinator = TranscriptionCoordinator(
+                store = store,
+                api = api,
+                audioPreparer = preparer,
+                tempRootDir = File(tempRoot, "chunks"),
+                delayFn = {},
+            )
+
+            val result = coordinator.runJob(
+                jobId = "job-resume",
+                title = "Resumed recording",
+                audioFile = cachedAudio,
+                apiKey = "sk-or-v1-test",
+                modelId = "openai/whisper-large-v3-turbo",
+            )
+
+            assertEquals(listOf(1), preparer.extractedIndices)
+            assertEquals(listOf(1), api.requestedIndices.toList())
+            assertEquals(JobStatus.COMPLETED.name, result.status)
+            assertEquals("Already finished part one. Finished part 2.", result.transcriptText)
+            assertEquals(0.003, result.totalCost!!, 0.00001)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancellation_preservesCompletedChunksAndMarksCancelled() = runTest {
+        val tempRoot = Files.createTempDirectory("coord_cancel_").toFile()
+        val cachedAudio = File(tempRoot, "source.audio").apply { writeText("audio") }
+        try {
+            val store = InMemoryTranscriptStore()
+            val preparer = FakeAudioPreparer(durationSeconds = 560.0)
+            val api = RecordingTranscriptionApi { index ->
+                if (index == 0) {
+                    ChunkTranscriptionResult("Saved chunk zero.", TranscriptionUsage(300.0, 0.001), "g0")
+                } else {
+                    throw CancellationException("user cancelled")
+                }
+            }
+
+            val coordinator = TranscriptionCoordinator(
+                store = store,
+                api = api,
+                audioPreparer = preparer,
+                tempRootDir = File(tempRoot, "chunks"),
+                initialConcurrency = 1,
+                delayFn = {},
+            )
+
+            var cancelledThrown = false
+            try {
+                coordinator.runJob(
+                    jobId = "job-cancel",
+                    title = "Cancelled job",
+                    audioFile = cachedAudio,
+                    apiKey = "sk-or-v1-test",
+                    modelId = "openai/whisper-large-v3-turbo",
+                )
+            } catch (_: CancellationException) {
+                cancelledThrown = true
+            }
+
+            assertTrue(cancelledThrown)
+            val persisted = store.getTranscript("job-cancel")!!
+            assertEquals(JobStatus.CANCELLED.name, persisted.status)
+            assertEquals(1, persisted.completedChunks)
+            assertEquals("Saved chunk zero.", persisted.transcriptText)
+            assertEquals(cachedAudio.absolutePath, persisted.cachedAudioPath)
+            assertTrue(cachedAudio.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+}
