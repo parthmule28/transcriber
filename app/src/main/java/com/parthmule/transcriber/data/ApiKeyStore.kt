@@ -91,6 +91,53 @@ object CuratedSttModels {
     val IDS: Set<String> = ALL.map { it.id }.toSet()
 }
 
+data class CuratedChatModel(
+    val id: String,
+    val displayName: String,
+    val priceHint: String,
+    val contextLabel: String,
+    /** The model rejects requests that turn reasoning off. */
+    val alwaysReasons: Boolean = false,
+)
+
+/**
+ * Text models for summaries, translation and chat, all with ZDR endpoints on OpenRouter.
+ * Prices are the cheapest input price in `endpoints/zdr` when they were added.
+ */
+object CuratedChatModels {
+    const val DEFAULT_MODEL_ID = "deepseek/deepseek-v4.1-flash"
+
+    val ALL: List<CuratedChatModel> = listOf(
+        CuratedChatModel(
+            id = DEFAULT_MODEL_ID,
+            displayName = "DeepSeek V4.1 Flash",
+            priceHint = "~$0.03/M in",
+            contextLabel = "1M ctx · Fast default",
+        ),
+        CuratedChatModel(
+            id = "tencent/hy4-flash",
+            displayName = "Tencent Hy4 Flash",
+            priceHint = "~$0.02/M in",
+            contextLabel = "262K–1M ctx · Ultra-cheap",
+        ),
+        CuratedChatModel(
+            id = "z-ai/glm-5.3-flash",
+            displayName = "GLM 5.3 Flash",
+            priceHint = "~$0.04/M in",
+            contextLabel = "1M ctx · Long-context",
+            alwaysReasons = true,
+        ),
+        CuratedChatModel(
+            id = "openai/gpt-5.6-luna",
+            displayName = "GPT-5.6 Luna",
+            priceHint = "~$0.10/M in",
+            contextLabel = "1M ctx · OpenAI ZDR",
+        ),
+    )
+
+    fun byId(id: String?): CuratedChatModel? = ALL.firstOrNull { it.id == id }
+}
+
 /** A spoken language the user can pin; a null [code] lets the model detect it. */
 data class CuratedLanguage(
     val code: String?,
@@ -118,7 +165,7 @@ object CuratedLanguages {
 
 /**
  * Stores the OpenRouter API key encrypted via [SecretCipher] alongside non-secret
- * app preferences (ZDR acknowledgement, selected transcription model and language,
+ * app preferences (ZDR acknowledgement, selected models and language,
  * cached update check).
  */
 class ApiKeyStore(
@@ -179,6 +226,15 @@ class ApiKeyStore(
         prefs.putString(KEY_SELECTED_MODEL, modelId)
     }
 
+    /** Model for summaries, translation and chat. */
+    fun selectedChatModelId(): String =
+        CuratedChatModels.byId(prefs.getString(KEY_SELECTED_CHAT_MODEL))?.id ?: CuratedChatModels.DEFAULT_MODEL_ID
+
+    fun setSelectedChatModelId(modelId: String) {
+        require(CuratedChatModels.byId(modelId) != null) { "Unsupported AI model." }
+        prefs.putString(KEY_SELECTED_CHAT_MODEL, modelId)
+    }
+
     /** Selected spoken language, or null for auto-detect. */
     fun selectedLanguageCode(): String? =
         prefs.getString(KEY_SELECTED_LANGUAGE)?.takeIf { it in CuratedLanguages.CODES }
@@ -215,6 +271,7 @@ class ApiKeyStore(
         const val KEY_API_CIPHERTEXT = "openrouter_api_key_ciphertext"
         const val KEY_ZDR_ACKNOWLEDGED = "zdr_acknowledged"
         const val KEY_SELECTED_MODEL = "selected_model_id"
+        const val KEY_SELECTED_CHAT_MODEL = "selected_chat_model_id"
         const val KEY_SELECTED_LANGUAGE = "selected_language_code"
         const val KEY_LAST_UPDATE_CHECK = "last_update_check_millis"
         const val KEY_LATEST_UPDATE_TAG = "latest_update_tag"

@@ -79,6 +79,10 @@ import com.parthmule.transcriber.data.CuratedSttModels
 import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.domain.TranscriptAssembler
 import com.parthmule.transcriber.domain.TranscriptExporter
+import com.parthmule.transcriber.domain.TranscriptSummaryContent
+import com.parthmule.transcriber.domain.TranscriptSummaryParser
+import com.parthmule.transcriber.service.AiNotice
+import com.parthmule.transcriber.service.AiTask
 import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
@@ -97,10 +101,12 @@ private data class ReaderSearchState(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TranscriptDetailScreen(
+internal fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
     isThisJobActive: Boolean,
+    aiTask: AiTask?,
+    aiNotice: AiNotice?,
     draft: TranscriptDraft,
     exportCache: ExportCache,
     loadChunks: suspend () -> Map<Int, String>,
@@ -110,6 +116,9 @@ fun TranscriptDetailScreen(
     onRetry: (TranscriptEntity) -> Unit,
     onRetranscribe: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
+    onStartAi: (TranscriptEntity, AiTask) -> Unit,
+    onCancelAi: () -> Unit,
+    onAiNoticeShown: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -130,6 +139,16 @@ fun TranscriptDetailScreen(
     var activeHitIndex by rememberSaveable(searchQuery) { mutableIntStateOf(0) }
     var fontSizeSp by rememberSaveable { mutableIntStateOf(17) }
 
+    var showTranslation by rememberSaveable(transcript.id) { mutableStateOf(false) }
+    var summaryExpanded by rememberSaveable(transcript.id) { mutableStateOf(true) }
+
+    val translation = transcript.translatedText?.takeIf { it.isNotBlank() }
+    val isTranslationShown = showTranslation && translation != null
+    // What is on screen, and so what gets searched, copied, shared and saved.
+    val displayed = remember(transcript, isTranslationShown) {
+        if (isTranslationShown) transcript.copy(transcriptText = translation.orEmpty()) else transcript
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
@@ -138,7 +157,7 @@ fun TranscriptDetailScreen(
                 val saved = withContext(Dispatchers.IO) {
                     try {
                         context.contentResolver.openOutputStream(uri)?.use { stream ->
-                            stream.write(TranscriptExporter.toPlainText(transcript).toByteArray(Charsets.UTF_8))
+                            stream.write(TranscriptExporter.toPlainText(displayed).toByteArray(Charsets.UTF_8))
                         } != null
                     } catch (_: Exception) {
                         false
@@ -155,7 +174,7 @@ fun TranscriptDetailScreen(
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, transcript.title)
-            putExtra(Intent.EXTRA_TEXT, transcript.transcriptText)
+            putExtra(Intent.EXTRA_TEXT, displayed.transcriptText)
         }
         context.startActivity(Intent.createChooser(sendIntent, "Share transcript"))
     }
@@ -164,8 +183,8 @@ fun TranscriptDetailScreen(
         scope.launch {
             val file = withContext(Dispatchers.IO) {
                 val content = when (format) {
-                    ExportFormat.PlainText -> TranscriptExporter.toPlainText(transcript)
-                    ExportFormat.Markdown -> TranscriptExporter.toMarkdown(transcript)
+                    ExportFormat.PlainText -> TranscriptExporter.toPlainText(displayed)
+                    ExportFormat.Markdown -> TranscriptExporter.toMarkdown(displayed)
                     ExportFormat.Subtitles -> TranscriptExporter.toSrt(transcript, loadChunks())
                 }
                 val fileName = TranscriptExporter.fileName(transcript.title, format.extension)
@@ -201,6 +220,8 @@ fun TranscriptDetailScreen(
     val canRetry = transcript.status != JobStatus.COMPLETED.name &&
         transcript.status != JobStatus.RUNNING.name &&
         cachedAudioFile != null
+    // An AI result only fits the text it was made from.
+    val canChangeText = transcript.status != JobStatus.RUNNING.name && !isThisJobActive && aiTask == null
     val hasLiveSegments = cachedAudioFile != null && LiveRecording.hasLiveSegments(
         audioFile = cachedAudioFile,
         completedChunks = transcript.completedChunks,
@@ -210,19 +231,32 @@ fun TranscriptDetailScreen(
 
     val paragraphs by produceState(
         initialValue = emptyList<String>(),
-        key1 = transcript.transcriptText,
+        key1 = displayed.transcriptText,
     ) {
         value = withContext(Dispatchers.Default) {
-            splitIntoDisplayParagraphs(transcript.transcriptText)
+            splitIntoDisplayParagraphs(displayed.transcriptText)
         }
     }
 
     val wordCount by produceState(
         initialValue = 0,
-        key1 = transcript.transcriptText,
+        key1 = displayed.transcriptText,
     ) {
         value = withContext(Dispatchers.Default) {
-            countWords(transcript.transcriptText)
+            countWords(displayed.transcriptText)
+        }
+    }
+
+    val summary by produceState<TranscriptSummaryContent?>(
+        initialValue = null,
+        key1 = transcript.summaryText,
+        key2 = transcript.actionItemsJson,
+        key3 = transcript.suggestedTitle,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            TranscriptSummaryParser.fromStorage(
+                transcript.suggestedTitle, transcript.summaryText, transcript.actionItemsJson,
+            )
         }
     }
 
@@ -288,8 +322,22 @@ fun TranscriptDetailScreen(
         return
     }
 
+    LaunchedEffect(aiNotice) {
+        if (aiNotice == null) return@LaunchedEffect
+        if (aiNotice.succeeded) {
+            when (aiNotice.task) {
+                AiTask.SUMMARY -> summaryExpanded = true
+                AiTask.TRANSLATION -> showTranslation = true
+            }
+        }
+        // In its own coroutine: marking the notice as shown restarts this effect.
+        scope.launch { snackbarHostState.showSnackbar(aiNotice.message) }
+        onAiNoticeShown()
+    }
+
     if (shareOpen) {
         ExportSheet(
+            isTranslation = isTranslationShown,
             onExport = ::shareFile,
             onShareText = ::shareText,
             onDismiss = { shareOpen = false },
@@ -299,8 +347,8 @@ fun TranscriptDetailScreen(
     if (confirmResume) {
         AlertDialog(
             onDismissRequest = { confirmResume = false },
-            title = { Text("Replace your edits?") },
-            text = { Text("Continuing rebuilds this transcript from the original transcription, so your edits will be lost.") },
+            title = { Text("Replace the current text?") },
+            text = { Text("Continuing rebuilds this transcript from the original transcription. Any edits, summary and translation will be lost.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -357,7 +405,7 @@ fun TranscriptDetailScreen(
             onDismissRequest = { confirmRetranscribe = false },
             title = { Text("Re-transcribe audio?") },
             text = {
-                Text("This replaces the current text. Every part is transcribed and billed again using the model and language selected in Settings.")
+                Text("This replaces the current text and removes any summary and translation. Every part is transcribed and billed again using the model and language selected in Settings.")
             },
             confirmButton = {
                 TextButton(
@@ -459,18 +507,23 @@ fun TranscriptDetailScreen(
                             )
                             if (transcript.transcriptText.isNotBlank()) {
                                 DropdownMenuItem(
-                                    text = { Text("Edit text") },
+                                    text = { Text(if (isTranslationShown) "Edit original text" else "Edit text") },
                                     onClick = {
                                         menuOpen = false
                                         // LazyColumn item 0 is the metadata header.
-                                        val cursor = paragraphOffset(
-                                            transcript.transcriptText,
-                                            paragraphs,
-                                            listState.firstVisibleItemIndex - 1,
-                                        )
+                                        val cursor = if (isTranslationShown) {
+                                            0
+                                        } else {
+                                            paragraphOffset(
+                                                transcript.transcriptText,
+                                                paragraphs,
+                                                listState.firstVisibleItemIndex - 1,
+                                            )
+                                        }
+                                        showTranslation = false
                                         draft.start(transcript.id, transcript.transcriptText, cursor)
                                     },
-                                    enabled = transcript.status != JobStatus.RUNNING.name && !isThisJobActive,
+                                    enabled = canChangeText,
                                 )
                             }
                             DropdownMenuItem(
@@ -521,7 +574,7 @@ fun TranscriptDetailScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             clipboard.setPrimaryClip(
-                                ClipData.newPlainText(transcript.title, transcript.transcriptText),
+                                ClipData.newPlainText(displayed.title, displayed.transcriptText),
                             )
                             scope.launch { snackbarHostState.showSnackbar("Copied to clipboard.") }
                         },
@@ -646,10 +699,11 @@ fun TranscriptDetailScreen(
                                         val edited = withContext(Dispatchers.Default) {
                                             TranscriptAssembler.isEdited(transcript.transcriptText, loadChunks())
                                         }
-                                        if (edited) confirmResume = true else onRetry(transcript)
+                                        val losesAiResults = transcript.summaryText != null || transcript.translatedText != null
+                                        if (edited || losesAiResults) confirmResume = true else onRetry(transcript)
                                     }
                                 },
-                                enabled = !isJobRunning,
+                                enabled = !isJobRunning && aiTask == null,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
@@ -670,11 +724,48 @@ fun TranscriptDetailScreen(
                         ) {
                             TextButton(
                                 onClick = { confirmRetranscribe = true },
-                                enabled = !isJobRunning,
+                                enabled = !isJobRunning && aiTask == null,
                                 contentPadding = PaddingValues(0.dp),
                             ) {
                                 Text(if (canRetry) "Start over with current settings" else "Re-transcribe with current settings")
                             }
+                        }
+
+                        if (transcript.transcriptText.isNotBlank()) {
+                            AiActionChips(
+                                runningTask = aiTask,
+                                hasSummary = transcript.summaryText != null,
+                                hasTranslation = translation != null,
+                                enabled = canChangeText,
+                                onStart = { task -> onStartAi(transcript, task) },
+                                onCancel = onCancelAi,
+                            )
+                        }
+
+                        summary?.let { content ->
+                            SummaryCard(
+                                summary = content,
+                                currentTitle = transcript.title,
+                                modelId = transcript.summaryModelId,
+                                cost = transcript.summaryCost,
+                                expanded = summaryExpanded,
+                                onToggle = { summaryExpanded = !summaryExpanded },
+                                onCopy = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                                        ClipData.newPlainText(transcript.title, TranscriptExporter.summaryToText(content)),
+                                    )
+                                    scope.launch { snackbarHostState.showSnackbar("Summary copied.") }
+                                },
+                                onUseTitle = { title -> onRename(transcript, title) },
+                            )
+                        }
+
+                        if (translation != null) {
+                            TranslationToggle(
+                                showTranslation = isTranslationShown,
+                                onChange = { showTranslation = it },
+                            )
                         }
                     }
                 }

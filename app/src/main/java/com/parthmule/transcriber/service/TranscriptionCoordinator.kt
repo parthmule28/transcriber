@@ -115,6 +115,9 @@ class TranscriptionCoordinator(
             totalCost: Double? = null,
             cachedAudioPath: String? = sourceAudioPath,
         ): TranscriptEntity {
+            val text = TranscriptAssembler.assemble(completedText)
+            // The summary and translation were paid for; keep them as long as they still fit the text.
+            val unchanged = existingEntity?.takeIf { it.transcriptText == text }
             val entity = liveTranscript?.copy(
                 title = title,
                 status = status.name,
@@ -129,11 +132,18 @@ class TranscriptionCoordinator(
                 status = status.name,
                 completedChunks = completedText.size,
                 totalChunks = totalChunks,
-                transcriptText = TranscriptAssembler.assemble(completedText),
+                transcriptText = text,
                 totalCost = totalCost,
                 errorMessage = errorMessage,
                 createdAtMillis = createdAt,
                 updatedAtMillis = nowMillis(),
+                summaryText = unchanged?.summaryText,
+                actionItemsJson = unchanged?.actionItemsJson,
+                suggestedTitle = unchanged?.suggestedTitle,
+                summaryModelId = unchanged?.summaryModelId,
+                summaryCost = unchanged?.summaryCost,
+                translatedText = unchanged?.translatedText,
+                translatedLanguage = unchanged?.translatedLanguage,
             )
             store.upsertTranscript(entity)
             return entity

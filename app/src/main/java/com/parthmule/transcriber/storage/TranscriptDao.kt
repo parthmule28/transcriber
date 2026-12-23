@@ -40,6 +40,32 @@ interface TranscriptDao {
     @Query("UPDATE transcripts SET transcriptText = :transcriptText, updatedAtMillis = :updatedAtMillis WHERE id = :id")
     suspend fun updateTranscriptText(id: String, transcriptText: String, updatedAtMillis: Long)
 
+    @Query(
+        """
+        UPDATE transcripts
+        SET summaryText = :summaryText, actionItemsJson = :actionItemsJson, suggestedTitle = :suggestedTitle,
+            summaryModelId = :modelId, summaryCost = :cost
+        WHERE id = :id AND transcriptText = :sourceText
+        """,
+    )
+    suspend fun updateSummary(
+        id: String,
+        sourceText: String,
+        summaryText: String,
+        actionItemsJson: String,
+        suggestedTitle: String?,
+        modelId: String,
+        cost: Double?,
+    ): Int
+
+    @Query(
+        """
+        UPDATE transcripts SET translatedText = :translatedText, translatedLanguage = :language
+        WHERE id = :id AND transcriptText = :sourceText
+        """,
+    )
+    suspend fun updateTranslation(id: String, sourceText: String, translatedText: String, language: String): Int
+
     @Query("SELECT * FROM transcripts WHERE id = :id LIMIT 1")
     fun observeById(id: String): Flow<TranscriptEntity?>
 

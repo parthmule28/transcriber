@@ -41,6 +41,45 @@ interface TranscriptStore {
         val existing = getTranscript(id) ?: return
         upsertTranscript(existing.copy(transcriptText = transcriptText, updatedAtMillis = updatedAtMillis))
     }
+
+    /**
+     * Saves a summary of [sourceText]. Returns false, changing nothing, if the transcript is gone
+     * or its text is no longer [sourceText].
+     */
+    suspend fun saveSummary(
+        id: String,
+        sourceText: String,
+        summaryText: String,
+        actionItemsJson: String,
+        suggestedTitle: String?,
+        modelId: String,
+        cost: Double?,
+    ): Boolean {
+        val existing = getTranscript(id)?.takeIf { it.transcriptText == sourceText } ?: return false
+        upsertTranscript(
+            existing.copy(
+                summaryText = summaryText,
+                actionItemsJson = actionItemsJson,
+                suggestedTitle = suggestedTitle,
+                summaryModelId = modelId,
+                summaryCost = cost,
+            ),
+        )
+        return true
+    }
+
+    /** Saves a translation under the same condition as [saveSummary]. */
+    suspend fun saveTranslation(
+        id: String,
+        sourceText: String,
+        translatedText: String,
+        language: String,
+    ): Boolean {
+        val existing = getTranscript(id)?.takeIf { it.transcriptText == sourceText } ?: return false
+        upsertTranscript(existing.copy(translatedText = translatedText, translatedLanguage = language))
+        return true
+    }
+
     fun observeTranscript(id: String): Flow<TranscriptEntity?>
     suspend fun getTranscript(id: String): TranscriptEntity?
     suspend fun getTranscriptsByIds(ids: List<String>): List<TranscriptEntity> =
@@ -89,6 +128,24 @@ class RoomTranscriptStore(
         require(transcriptText.isNotBlank()) { "Transcript text must not be blank." }
         dao.updateTranscriptText(id, transcriptText, updatedAtMillis)
     }
+
+    override suspend fun saveSummary(
+        id: String,
+        sourceText: String,
+        summaryText: String,
+        actionItemsJson: String,
+        suggestedTitle: String?,
+        modelId: String,
+        cost: Double?,
+    ): Boolean =
+        dao.updateSummary(id, sourceText, summaryText, actionItemsJson, suggestedTitle, modelId, cost) > 0
+
+    override suspend fun saveTranslation(
+        id: String,
+        sourceText: String,
+        translatedText: String,
+        language: String,
+    ): Boolean = dao.updateTranslation(id, sourceText, translatedText, language) > 0
 
     override fun observeTranscript(id: String): Flow<TranscriptEntity?> = dao.observeById(id)
 

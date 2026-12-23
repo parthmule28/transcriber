@@ -20,13 +20,14 @@ import kotlinx.coroutines.launch
 
 internal enum class ExportFormat(val extension: String, val label: String, val description: String) {
     PlainText("txt", "Plain Text (.txt)", "Just the transcript"),
-    Markdown("md", "Markdown (.md)", "Title, details and paragraphs"),
+    Markdown("md", "Markdown (.md)", "Title, details, summary and paragraphs"),
     Subtitles("srt", "Subtitles (.srt)", "Approximate timing, in blocks of up to 5 minutes"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ExportSheet(
+    isTranslation: Boolean,
     onExport: (ExportFormat) -> Unit,
     onShareText: () -> Unit,
     onDismiss: () -> Unit,
@@ -50,7 +51,12 @@ internal fun ExportSheet(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             ExportFormat.entries.forEach { format ->
-                ExportOption(format.label, format.description) { closeThen { onExport(format) } }
+                val description = if (isTranslation && format == ExportFormat.Subtitles) {
+                    "${format.description}. In the original language."
+                } else {
+                    format.description
+                }
+                ExportOption(format.label, description) { closeThen { onExport(format) } }
             }
             ExportOption("Share as message text", "Paste straight into a chat or email") {
                 closeThen(onShareText)

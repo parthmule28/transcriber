@@ -91,6 +91,55 @@ class TranscriptExporterTest {
     }
 
     @Test
+    fun markdown_includesTheSummaryWhenThereIsOne() {
+        val summarized = transcript("First paragraph.").copy(
+            summaryText = "They planned a trip.",
+            actionItemsJson = """{"key_points":["Goa","In May"],"action_items":["Book flights"]}""",
+        )
+        fun export(entity: TranscriptEntity) =
+            TranscriptExporter.toMarkdown(entity, Locale.US, TimeZone.getTimeZone("UTC"))
+
+        assertEquals(
+            """
+            # Call with Mom
+
+            Dec 23, 2026 · 9:20 · Whisper Large V3 Turbo
+
+            ## Summary
+
+            They planned a trip.
+
+            ### Key points
+
+            - Goa
+            - In May
+
+            ### Action items
+
+            - Book flights
+
+            ## Transcript
+
+            First paragraph.
+
+            """.trimIndent(),
+            export(summarized),
+        )
+        val overviewOnly = export(summarized.copy(actionItemsJson = null))
+        assertFalse(overviewOnly, "###" in overviewOnly)
+    }
+
+    @Test
+    fun summaryText_isReadableInAChat() {
+        val summary = TranscriptSummaryContent("Trip", "They planned a trip.", listOf("Goa", "In May"), listOf("Book flights"))
+        assertEquals(
+            "They planned a trip.\n\nKey points\n• Goa\n• In May\n\nAction items\n• Book flights",
+            TranscriptExporter.summaryToText(summary),
+        )
+        assertEquals("Only this.", TranscriptExporter.summaryToText(TranscriptSummaryContent(null, "Only this.", emptyList(), emptyList())))
+    }
+
+    @Test
     fun markdown_omitsUnknownDuration() {
         val markdown = TranscriptExporter.toMarkdown(
             transcript("Text.", durationSeconds = 0.0),

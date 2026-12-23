@@ -265,4 +265,12 @@ class TranscriptFormattingTest {
         assertEquals(listOf("done"), visible("job", "live", setOf("deleting")))
         assertEquals(listOf("job", "live", "deleting", "done"), visible(null, null, emptySet()))
     }
+
+    @Test
+    fun formatCost_neverShowsARealCostAsZero() {
+        assertEquals("$0.0004", formatCost(0.0004))
+        assertEquals("under $0.0001", formatCost(0.00002))
+        assertEquals("$0.0000", formatCost(0.0))
+        assertEquals("$0.12", formatCost(0.12))
+    }
 }

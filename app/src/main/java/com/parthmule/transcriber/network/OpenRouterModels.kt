@@ -18,6 +18,22 @@ data class ChunkTranscriptionResult(
     val generationId: String?,
 )
 
+data class ChatMessagePayload(
+    val role: String,
+    val content: String,
+)
+
+data class ChatCompletionResult(
+    val content: String,
+    val promptTokens: Int?,
+    val completionTokens: Int?,
+    val cachedTokens: Int?,
+    val cost: Double?,
+    val generationId: String?,
+    /** An output limit or content filter stopped the model, so [content] is incomplete or empty. */
+    val isCutOff: Boolean = false,
+)
+
 /**
  * Safe error hierarchy for OpenRouter requests. Error messages are static so
  * API keys and untrusted upstream response bodies can never leak into UI/logs.
@@ -51,6 +67,11 @@ sealed class OpenRouterException(
         statusCode = 403,
     )
 
+    class ModelUnavailable : OpenRouterException(
+        userMessage = "No zero-retention provider offers this model for your API key. Choose another model in Settings.",
+        statusCode = 404,
+    )
+
     class RateLimited(
         retryAfterSeconds: Double? = null,
     ) : OpenRouterException(
@@ -60,18 +81,23 @@ sealed class OpenRouterException(
     )
 
     class InvalidRequest(statusCode: Int = 400) : OpenRouterException(
-        userMessage = "The audio chunk or transcription request was rejected.",
+        userMessage = "OpenRouter rejected the request.",
         statusCode = statusCode,
     )
 
     class Timeout(statusCode: Int? = 408) : OpenRouterException(
-        userMessage = "The transcription request timed out. It may still have been billed.",
+        userMessage = "The request timed out. It may still have been billed.",
         statusCode = statusCode,
     )
 
     class ProviderFailure(statusCode: Int) : OpenRouterException(
-        userMessage = "The upstream transcription provider returned an error.",
+        userMessage = "The model provider returned an error. Try again in a moment.",
         statusCode = statusCode,
+    )
+
+    /** The model's answer was cut off or held nothing usable. */
+    class IncompleteAnswer : OpenRouterException(
+        userMessage = "The AI model did not give a complete answer. Try again, or choose another model in Settings.",
     )
 
     /** Not from OpenRouter: this part of the recording could not be prepared for upload. */
