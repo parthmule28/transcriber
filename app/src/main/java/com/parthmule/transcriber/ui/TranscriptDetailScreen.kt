@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,10 +28,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -38,11 +38,14 @@ import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -114,6 +117,7 @@ fun TranscriptDetailScreen(
     val listState = rememberLazyListState()
     val playbackMemory = rememberSaveable(transcript.id, saver = PlaybackMemory.Saver) { PlaybackMemory() }
 
+    var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRetranscribe by remember { mutableStateOf(false) }
     var shareOpen by remember { mutableStateOf(false) }
@@ -416,23 +420,6 @@ fun TranscriptDetailScreen(
                     if (transcript.transcriptText.isNotBlank()) {
                         IconButton(
                             onClick = {
-                                // LazyColumn item 0 is the metadata header.
-                                val cursor = paragraphOffset(
-                                    transcript.transcriptText,
-                                    paragraphs,
-                                    listState.firstVisibleItemIndex - 1,
-                                )
-                                draft.start(transcript.id, transcript.transcriptText, cursor)
-                            },
-                            enabled = transcript.status != JobStatus.RUNNING.name && !isThisJobActive,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = "Edit transcript",
-                            )
-                        }
-                        IconButton(
-                            onClick = {
                                 if (searchOpen) {
                                     searchOpen = false
                                     searchQuery = ""
@@ -447,11 +434,47 @@ fun TranscriptDetailScreen(
                             )
                         }
                     }
-                    IconButton(onClick = { confirmDelete = true }) {
-                        Icon(
-                            imageVector = Icons.Filled.Delete,
-                            contentDescription = "Delete",
-                        )
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "More options",
+                            )
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                onClick = {
+                                    menuOpen = false
+                                    renameDraft = transcript.title
+                                    renameOpen = true
+                                },
+                            )
+                            if (transcript.transcriptText.isNotBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("Edit text") },
+                                    onClick = {
+                                        menuOpen = false
+                                        // LazyColumn item 0 is the metadata header.
+                                        val cursor = paragraphOffset(
+                                            transcript.transcriptText,
+                                            paragraphs,
+                                            listState.firstVisibleItemIndex - 1,
+                                        )
+                                        draft.start(transcript.id, transcript.transcriptText, cursor)
+                                    },
+                                    enabled = transcript.status != JobStatus.RUNNING.name && !isThisJobActive,
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                onClick = {
+                                    menuOpen = false
+                                    confirmDelete = true
+                                },
+                                colors = MenuDefaults.itemColors(textColor = colors.error),
+                            )
+                        }
                     }
                 },
             )
