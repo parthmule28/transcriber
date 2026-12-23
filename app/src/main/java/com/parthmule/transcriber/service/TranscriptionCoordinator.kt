@@ -269,7 +269,8 @@ class TranscriptionCoordinator(
                     null
                 }
                 val errorMessage = runReport.primaryError()?.userMessage
-                val remainingCachedPath = if (isComplete) {
+                val keepSourceAudio = audioFile.parentFile?.name == "recordings"
+                val remainingCachedPath = if (isComplete && !keepSourceAudio) {
                     audioFile.delete()
                     null
                 } else {
