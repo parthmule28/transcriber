@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -100,6 +102,7 @@ fun HomeScreen(
     snackbarHostState: SnackbarHostState,
     searchQuery: String,
     isStartingJob: Boolean,
+    updateAvailable: Boolean,
     statusError: String?,
     onSearchQueryChange: (String) -> Unit,
     onDeleteSelected: (List<String>) -> Unit,
@@ -259,10 +262,16 @@ fun HomeScreen(
                             }
                         }
                         IconButton(onClick = onOpenSettings) {
-                            Icon(
-                                imageVector = Icons.Filled.Settings,
-                                contentDescription = "Settings",
-                            )
+                            BadgedBox(badge = { if (updateAvailable) Badge() }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = if (updateAvailable) {
+                                        "Settings, update available"
+                                    } else {
+                                        "Settings"
+                                    },
+                                )
+                            }
                         }
                     },
                     scrollBehavior = scrollBehavior,

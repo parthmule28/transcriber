@@ -2,12 +2,17 @@ package com.parthmule.transcriber.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.parthmule.transcriber.network.Release
+import com.parthmule.transcriber.network.SemVer
+import com.parthmule.transcriber.network.UpdateChecker
 
 interface KeyValueStore {
     fun getString(key: String): String?
     fun putString(key: String, value: String?)
     fun getBoolean(key: String, default: Boolean): Boolean
     fun putBoolean(key: String, value: Boolean)
+    fun getLong(key: String, default: Long): Long
+    fun putLong(key: String, value: Long)
 }
 
 class SharedPreferencesKeyValueStore(
@@ -29,6 +34,12 @@ class SharedPreferencesKeyValueStore(
 
     override fun putBoolean(key: String, value: Boolean) {
         prefs.edit().putBoolean(key, value).apply()
+    }
+
+    override fun getLong(key: String, default: Long): Long = prefs.getLong(key, default)
+
+    override fun putLong(key: String, value: Long) {
+        prefs.edit().putLong(key, value).apply()
     }
 
     private companion object {
@@ -107,7 +118,8 @@ object CuratedLanguages {
 
 /**
  * Stores the OpenRouter API key encrypted via [SecretCipher] alongside non-secret
- * app preferences (ZDR acknowledgement, selected transcription model and language).
+ * app preferences (ZDR acknowledgement, selected transcription model and language,
+ * cached update check).
  */
 class ApiKeyStore(
     private val prefs: KeyValueStore,
@@ -176,10 +188,36 @@ class ApiKeyStore(
         prefs.putString(KEY_SELECTED_LANGUAGE, code)
     }
 
+    /** Automatic checks run at most once a day; a clock set back in time does not block them. */
+    fun isUpdateCheckDue(nowMillis: Long): Boolean {
+        val last = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+        return nowMillis < last || nowMillis - last >= UPDATE_CHECK_INTERVAL_MILLIS
+    }
+
+    fun recordUpdateCheckAttempt(nowMillis: Long) {
+        prefs.putLong(KEY_LAST_UPDATE_CHECK, nowMillis)
+    }
+
+    fun cacheLatestRelease(release: Release) {
+        prefs.putString(KEY_LATEST_UPDATE_TAG, release.version)
+        prefs.putString(KEY_LATEST_UPDATE_URL, release.downloadUrl)
+    }
+
+    /** The cached release if it is newer than [installedVersion]. */
+    fun availableUpdate(installedVersion: String): Release? {
+        val version = prefs.getString(KEY_LATEST_UPDATE_TAG) ?: return null
+        val url = prefs.getString(KEY_LATEST_UPDATE_URL)?.takeIf(UpdateChecker::isTrustedUrl) ?: return null
+        return Release(version, url).takeIf { SemVer.compare(installedVersion, version) < 0 }
+    }
+
     companion object {
+        private const val UPDATE_CHECK_INTERVAL_MILLIS = 24L * 60 * 60 * 1000
         const val KEY_API_CIPHERTEXT = "openrouter_api_key_ciphertext"
         const val KEY_ZDR_ACKNOWLEDGED = "zdr_acknowledged"
         const val KEY_SELECTED_MODEL = "selected_model_id"
         const val KEY_SELECTED_LANGUAGE = "selected_language_code"
+        const val KEY_LAST_UPDATE_CHECK = "last_update_check_millis"
+        const val KEY_LATEST_UPDATE_TAG = "latest_update_tag"
+        const val KEY_LATEST_UPDATE_URL = "latest_update_url"
     }
 }

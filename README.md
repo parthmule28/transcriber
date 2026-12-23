@@ -8,6 +8,7 @@ A fast, simple Android audio transcriber powered by OpenRouter Speech-to-Text. B
 - **Fast native chunking pipeline:** Splits long recordings into **5-minute overlapping chunks** using a reusable `MediaExtractor` and Jetpack Media3 `Mp4Muxer` (with `MediaCodec` + 16 kHz mono WAV fallback for non-AAC formats), pipelined through a bounded `Channel(capacity = 2)` so chunk `N+1` extracts while chunk `N` uploads.
 - **Resumable local history:** Runs inside an Android 15 `dataSync` Foreground Service with Room per-chunk checkpoints (resume without re-billing), instant cooperative cancel, and **Copy / Share / Save .txt** export.
 - **Encrypted key storage:** Stores your OpenRouter API key encrypted with a hardware-backed AES-256-GCM key in Android Keystore.
+- **Update notices:** Checks this repository's latest GitHub release at most once a day (anonymously, no key or recording data sent) and opens the download in your browser.
 - **Share Sheet first:** Share a recording straight from Samsung Voice Recorder or WhatsApp into Transcriber — no hunting through folders.
 
 ## PR Roadmap

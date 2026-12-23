@@ -1,7 +1,9 @@
 package com.parthmule.transcriber.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -51,12 +53,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.parthmule.transcriber.BuildConfig
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.CuratedLanguages
 import com.parthmule.transcriber.data.CuratedSttModels
 import com.parthmule.transcriber.network.OpenRouterException
+import com.parthmule.transcriber.network.Release
 import com.parthmule.transcriber.network.TranscriptionApi
+import com.parthmule.transcriber.network.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +74,8 @@ private const val OPENROUTER_KEYS_URL = "https://openrouter.ai/settings/keys"
 fun SettingsScreen(
     apiKeyStore: ApiKeyStore,
     apiClient: TranscriptionApi,
+    availableUpdate: Release?,
+    onCheckForUpdates: suspend () -> UpdateCheckResult,
     onBack: () -> Unit,
     onSettingsChanged: () -> Unit = {},
 ) {
@@ -84,6 +92,9 @@ fun SettingsScreen(
     var showLanguagePicker by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var testingKey by remember { mutableStateOf(false) }
+    var checkingForUpdates by remember { mutableStateOf(false) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
+    val scrollState = rememberScrollState()
 
     LaunchedEffect(Unit) {
         hasSavedKey = withContext(Dispatchers.IO) { apiKeyStore.hasKey() }
@@ -121,10 +132,25 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (availableUpdate != null) {
+                UpdateBanner(
+                    release = availableUpdate,
+                    onDownload = {
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(availableUpdate.downloadUrl)),
+                            )
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, "No browser found to open the download.", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                )
+            }
+
             Text(
                 text = "API Key",
                 style = MaterialTheme.typography.titleSmall,
@@ -398,7 +424,96 @@ fun SettingsScreen(
                 }
             }
 
+            Text(
+                text = "About",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.primary,
+                modifier = Modifier.padding(start = 8.dp, top = 12.dp),
+            )
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Version ${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        updateMessage?.let { message ->
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    TextButton(
+                        enabled = !checkingForUpdates,
+                        onClick = {
+                            checkingForUpdates = true
+                            updateMessage = null
+                            scope.launch {
+                                val result = onCheckForUpdates()
+                                checkingForUpdates = false
+                                updateMessage = when (result) {
+                                    is UpdateCheckResult.Available -> "Version ${result.release.version} is available."
+                                    UpdateCheckResult.UpToDate -> "You're on the latest version."
+                                    UpdateCheckResult.Failed -> "Couldn't check for updates. Try again later."
+                                }
+                                if (result is UpdateCheckResult.Available) {
+                                    scrollState.animateScrollTo(0)
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (checkingForUpdates) "Checking…" else "Check for updates")
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun UpdateBanner(
+    release: Release,
+    onDownload: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = colors.secondaryContainer,
+            contentColor = colors.onSecondaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(text = "Update available", style = MaterialTheme.typography.titleMedium)
+            release.notesPreview?.let { notes ->
+                Text(
+                    text = notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(onClick = onDownload) {
+                Text("Download v${release.version}")
+            }
         }
     }
 }

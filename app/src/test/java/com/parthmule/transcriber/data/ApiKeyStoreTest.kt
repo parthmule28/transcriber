@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.data
 
+import com.parthmule.transcriber.network.Release
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -7,9 +8,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private class InMemoryKeyValueStore : KeyValueStore {
+internal class InMemoryKeyValueStore : KeyValueStore {
     val strings = mutableMapOf<String, String>()
     val booleans = mutableMapOf<String, Boolean>()
+    val longs = mutableMapOf<String, Long>()
 
     override fun getString(key: String): String? = strings[key]
 
@@ -22,9 +24,15 @@ private class InMemoryKeyValueStore : KeyValueStore {
     override fun putBoolean(key: String, value: Boolean) {
         booleans[key] = value
     }
+
+    override fun getLong(key: String, default: Long): Long = longs[key] ?: default
+
+    override fun putLong(key: String, value: Long) {
+        longs[key] = value
+    }
 }
 
-private class ReversingFakeCipher : SecretCipher {
+internal class ReversingFakeCipher : SecretCipher {
     override fun encrypt(plaintext: String): String = "enc:${plaintext.reversed()}"
 
     override fun decrypt(ciphertext: String): String {
@@ -149,5 +157,48 @@ class ApiKeyStoreTest {
         prefs.putString("selected_language_code", "klingon")
 
         assertNull(ApiKeyStore(prefs, ReversingFakeCipher()).selectedLanguageCode())
+    }
+
+    @Test
+    fun updateCheck_isDueInitiallyThenOnlyAfter24Hours() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        val start = 1_800_000_000_000L
+        val day = 24L * 60 * 60 * 1000
+        assertTrue(store.isUpdateCheckDue(start))
+
+        store.recordUpdateCheckAttempt(start)
+
+        assertFalse(store.isUpdateCheckDue(start + day - 1))
+        assertTrue(store.isUpdateCheckDue(start + day))
+    }
+
+    @Test
+    fun updateCheck_isDueWhenClockMovedBackwards() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.recordUpdateCheckAttempt(1_800_000_000_000L)
+
+        assertTrue(store.isUpdateCheckDue(1_700_000_000_000L))
+    }
+
+    @Test
+    fun availableUpdate_disappearsOnceInstalled() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        val release = Release("0.5.0", "https://github.com/parthmule28/transcriber/releases/tag/v0.5.0")
+        assertNull(store.availableUpdate("0.4.0"))
+
+        store.cacheLatestRelease(release)
+
+        assertEquals(release, store.availableUpdate("0.4.0"))
+        assertNull(store.availableUpdate("0.5.0"))
+        assertNull(store.availableUpdate("0.6.0"))
+    }
+
+    @Test
+    fun availableUpdate_ignoresUnsafeCachedUrl() {
+        val prefs = InMemoryKeyValueStore()
+        prefs.putString("latest_update_tag", "0.5.0")
+        prefs.putString("latest_update_url", "intent://github.com/x")
+
+        assertNull(ApiKeyStore(prefs, ReversingFakeCipher()).availableUpdate("0.4.0"))
     }
 }
