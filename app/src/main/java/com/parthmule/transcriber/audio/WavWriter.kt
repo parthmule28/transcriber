@@ -7,8 +7,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Streams little-endian 16-bit PCM samples into a valid RIFF/WAVE file,
- * patching the chunk sizes in the 44-byte header on [close].
+ * Streams little-endian 16-bit PCM samples into a valid RIFF/WAVE file using
+ * a 64 KB write buffer and patches the chunk sizes in the 44-byte header on [close].
  */
 class WavWriter(
     file: File,
@@ -16,6 +16,8 @@ class WavWriter(
     private val channels: Int = 1,
 ) : Closeable {
     private val output: RandomAccessFile
+    private val writeBuffer = ByteArray(WRITE_BUFFER_BYTES)
+    private var bufferedBytes = 0
     private var dataBytesWritten: Long = 0L
     private var closed = false
 
@@ -29,21 +31,32 @@ class WavWriter(
     fun writeSamples(samples: ShortArray, count: Int = samples.size) {
         check(!closed) { "WavWriter is already closed." }
         val usable = count.coerceIn(0, samples.size)
-        if (usable == 0) return
-
-        val buffer = ByteBuffer.allocate(usable * BYTES_PER_SAMPLE)
-            .order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until usable) {
-            buffer.putShort(samples[i])
+            if (bufferedBytes + BYTES_PER_SAMPLE > writeBuffer.size) {
+                flushBuffer()
+            }
+            val sample = samples[i].toInt()
+            writeBuffer[bufferedBytes] = (sample and 0xFF).toByte()
+            writeBuffer[bufferedBytes + 1] = ((sample ushr 8) and 0xFF).toByte()
+            bufferedBytes += BYTES_PER_SAMPLE
         }
-        output.write(buffer.array())
         dataBytesWritten += (usable * BYTES_PER_SAMPLE).toLong()
+    }
+
+    private fun flushBuffer() {
+        if (bufferedBytes == 0) return
+        output.write(writeBuffer, 0, bufferedBytes)
+        bufferedBytes = 0
     }
 
     override fun close() {
         if (closed) return
         closed = true
         output.use { raf ->
+            if (bufferedBytes > 0) {
+                raf.write(writeBuffer, 0, bufferedBytes)
+                bufferedBytes = 0
+            }
             val header = buildHeader(
                 dataSizeBytes = dataBytesWritten.toInt(),
                 sampleRate = sampleRate,
@@ -56,6 +69,7 @@ class WavWriter(
 
     companion object {
         const val HEADER_SIZE_BYTES = 44
+        const val WRITE_BUFFER_BYTES = 65_536
         private const val BYTES_PER_SAMPLE = 2
         private const val BITS_PER_SAMPLE = 16
 

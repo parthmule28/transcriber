@@ -7,10 +7,16 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
+import android.util.Log
 import com.parthmule.transcriber.domain.AudioChunk
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+
+data class AudioProbeInfo(
+    val durationSeconds: Double,
+    val mimeType: String?,
+)
 
 data class ExtractedChunk(
     val index: Int,
@@ -22,22 +28,23 @@ data class ExtractedChunk(
  * Extracts audio chunks natively using Android's MediaExtractor/MediaMuxer/MediaCodec
  * APIs — no FFmpeg binary needed.
  *
- * - Fast path: AAC tracks (`.m4a` from Samsung Voice Recorder) are remuxed directly
- *   with zero re-encoding (~20 ms and ~1.8 MB per 5-minute chunk).
+ * - Fast path: AAC tracks (`.m4a` from Voice Recorder) are remuxed directly with zero
+ *   re-encoding (~20 ms and ~1.8 MB per 5-minute chunk).
  * - Universal fallback: all other codecs (`.opus`, `.mp3`, `.ogg`, `.wav`, `.flac`)
- *   are decoded to 16 kHz mono WAV (~9.6 MB per 5-minute chunk).
+ *   are decoded to 16 kHz mono WAV (~9.6 MB per 5-minute chunk) via a 64 KB buffer.
  */
 class AudioChunkExtractor(
     private val context: Context,
 ) {
-    fun probeDurationSeconds(uri: Uri): Double {
+    fun probeAudio(uri: Uri): AudioProbeInfo {
+        var durationSeconds: Double? = null
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, uri)
             val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()
             if (ms != null && ms > 0L) {
-                return ms / 1000.0
+                durationSeconds = ms / 1000.0
             }
         } catch (_: Exception) {
             // Fall through to MediaExtractor below.
@@ -50,48 +57,70 @@ class AudioChunkExtractor(
         }
 
         val extractor = MediaExtractor()
-        try {
+        return try {
             extractor.setDataSource(context, uri, null)
             val trackIndex = findAudioTrack(extractor)
                 ?: throw IllegalArgumentException("The selected file does not contain an audio track.")
             val format = extractor.getTrackFormat(trackIndex)
-            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                format.getLong(MediaFormat.KEY_DURATION)
-            } else {
-                0L
+            val mimeType = format.getString(MediaFormat.KEY_MIME)
+            val finalDuration = durationSeconds ?: run {
+                val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    format.getLong(MediaFormat.KEY_DURATION)
+                } else {
+                    0L
+                }
+                require(durationUs > 0L) { "Could not determine the duration of this audio file." }
+                durationUs / 1_000_000.0
             }
-            require(durationUs > 0L) { "Could not determine the duration of this audio file." }
-            return durationUs / 1_000_000.0
+            AudioProbeInfo(durationSeconds = finalDuration, mimeType = mimeType)
         } finally {
             extractor.release()
         }
     }
 
+    fun probeDurationSeconds(uri: Uri): Double = probeAudio(uri).durationSeconds
+
     fun extractChunk(
         uri: Uri,
         chunk: AudioChunk,
         outputDir: File,
+        knownMimeType: String? = null,
     ): ExtractedChunk {
         outputDir.mkdirs()
-        val mime = inspectAudioMime(uri)
+        val startMs = System.currentTimeMillis()
+        val mime = knownMimeType ?: inspectAudioMime(uri)
+
         if (mime == AAC_MIME_TYPE) {
             val m4aFile = File(outputDir, chunkFileName(chunk.index, "m4a"))
             try {
                 remuxAacChunk(uri, chunk, m4aFile)
-                if (m4aFile.length() in 1L..MAX_UPLOAD_BYTES) {
+                val size = m4aFile.length()
+                if (size in 1L..MAX_UPLOAD_BYTES) {
+                    Log.d(
+                        TAG,
+                        "chunk=${chunk.index} path=remux bytes=$size elapsedMs=${System.currentTimeMillis() - startMs}",
+                    )
                     return ExtractedChunk(chunk.index, m4aFile, "audio/mp4")
                 }
-            } catch (_: Exception) {
-                // Fall back to universal decode path below.
+            } catch (e: Exception) {
+                Log.d(
+                    TAG,
+                    "chunk=${chunk.index} remux failed (${e.javaClass.simpleName}); falling back to wav",
+                )
             }
             m4aFile.delete()
         }
 
         val wavFile = File(outputDir, chunkFileName(chunk.index, "wav"))
         decodeToWavChunk(uri, chunk, wavFile)
-        check(wavFile.length() in 1L..MAX_UPLOAD_BYTES) {
+        val size = wavFile.length()
+        check(size in 1L..MAX_UPLOAD_BYTES) {
             "Extracted audio chunk exceeds OpenRouter's upload size limit."
         }
+        Log.d(
+            TAG,
+            "chunk=${chunk.index} path=wav bytes=$size elapsedMs=${System.currentTimeMillis() - startMs}",
+        )
         return ExtractedChunk(chunk.index, wavFile, "audio/wav")
     }
 
@@ -132,6 +161,7 @@ class AudioChunkExtractor(
             val buffer = ByteBuffer.allocate(maxInputSize)
             val info = MediaCodec.BufferInfo()
             var basePtsUs: Long? = null
+            var lastWrittenPtsUs = -1L
 
             while (true) {
                 val sampleSize = extractor.readSampleData(buffer, 0)
@@ -141,10 +171,22 @@ class AudioChunkExtractor(
                 if (ptsUs > endUs) break
                 if (ptsUs >= startUs) {
                     if (basePtsUs == null) basePtsUs = ptsUs
+                    val normalizedPts = (ptsUs - basePtsUs).coerceAtLeast(0L)
+                    val monotonicPts = if (lastWrittenPtsUs >= 0L && normalizedPts <= lastWrittenPtsUs) {
+                        lastWrittenPtsUs + 1L
+                    } else {
+                        normalizedPts
+                    }
+                    lastWrittenPtsUs = monotonicPts
+
                     info.offset = 0
                     info.size = sampleSize
-                    info.presentationTimeUs = (ptsUs - basePtsUs).coerceAtLeast(0L)
-                    info.flags = extractor.sampleFlags
+                    info.presentationTimeUs = monotonicPts
+                    info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
                     muxer.writeSampleData(muxerTrack, buffer, info)
                 }
                 extractor.advance()
@@ -281,6 +323,7 @@ class AudioChunkExtractor(
         "chunk_${index.toString().padStart(4, '0')}.$extension"
 
     private companion object {
+        const val TAG = "AudioChunkExtractor"
         const val AAC_MIME_TYPE = "audio/mp4a-latm"
         const val DEFAULT_BUFFER_SIZE = 256 * 1024
         const val CODEC_TIMEOUT_US = 10_000L

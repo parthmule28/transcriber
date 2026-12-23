@@ -45,4 +45,37 @@ class WavWriterTest {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun writesAcrossMultiple64kBufferFlushesCorrectly() {
+        val tempFile = File.createTempFile("wav_flush_", ".wav")
+        try {
+            val totalSamples = 50_000
+            val expected = ShortArray(totalSamples) { i -> ((i * 7) % 30_000 - 15_000).toShort() }
+            WavWriter(tempFile, sampleRate = 16_000, channels = 1).use { writer ->
+                var offset = 0
+                while (offset < totalSamples) {
+                    val end = minOf(offset + 4_096, totalSamples)
+                    writer.writeSamples(expected.copyOfRange(offset, end))
+                    offset = end
+                }
+            }
+
+            val bytes = tempFile.readBytes()
+            val dataSize = totalSamples * 2
+            assertEquals(WavWriter.HEADER_SIZE_BYTES + dataSize, bytes.size)
+
+            val header = ByteBuffer.wrap(bytes, 0, WavWriter.HEADER_SIZE_BYTES)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(dataSize, header.getInt(40))
+
+            val pcm = ByteBuffer.wrap(bytes, WavWriter.HEADER_SIZE_BYTES, dataSize)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(expected[0], pcm.getShort(0))
+            assertEquals(expected[25_000], pcm.getShort(25_000 * 2))
+            assertEquals(expected[totalSamples - 1], pcm.getShort((totalSamples - 1) * 2))
+        } finally {
+            tempFile.delete()
+        }
+    }
 }
