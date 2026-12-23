@@ -33,7 +33,7 @@
 - [ ] Tests: `TranscriptChatTest`, `TranscriptAssistantTest` (questions, clearing).
 - [ ] `service/TranscriptChat.kt`, `AiTask.CHAT`.
 
-### Task 4: Sheet
+### Task 4: Screen
 
-- [ ] `ui/TranscriptChatSheet.kt`, Ask AI chip, Settings text, README.
+- [ ] `ui/TranscriptChatScreen.kt`, Ask AI chip, Settings text, README.
 - [ ] `testDebugUnitTest lintDebug assembleDebug assembleRelease`, branch review, push, open the PR.

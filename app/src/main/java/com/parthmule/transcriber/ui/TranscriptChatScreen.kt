@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,11 +12,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,13 +40,15 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,7 +61,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -62,6 +71,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.parthmule.transcriber.domain.Citations
 import com.parthmule.transcriber.storage.TranscriptChatMessageEntity
@@ -78,7 +88,7 @@ private val STARTERS = listOf(
 )
 
 /**
- * The saved chat about a transcript.
+ * The saved chat about a transcript, filling the screen. Closing it does not stop a running question.
  *
  * @param messages null until loaded
  * @param question the question being answered, or the last one if it failed
@@ -87,7 +97,7 @@ private val STARTERS = listOf(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TranscriptChatSheet(
+internal fun TranscriptChatScreen(
     messages: List<TranscriptChatMessageEntity>?,
     question: String?,
     isAnswering: Boolean,
@@ -98,57 +108,66 @@ internal fun TranscriptChatSheet(
     onAsk: (String) -> Unit,
     onCancel: () -> Unit,
     onClear: () -> Unit,
-    onDismiss: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var input by rememberSaveable { mutableStateOf("") }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     val hasChat = !messages.isNullOrEmpty() || question != null
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
+    BackHandler(onBack = onClose)
+
+    // Material leaves out the camera cutout, which covers the side of the screen in landscape.
+    val cutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    Scaffold(
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(cutout),
+        topBar = {
+            TopAppBar(
+                windowInsets = TopAppBarDefaults.windowInsets.union(cutout),
+                title = {
+                    Column {
+                        Text("Ask AI")
+                        val cost = messages.orEmpty().mapNotNull { it.cost }
+                        Text(
+                            text = listOfNotNull(
+                                modelName,
+                                if (cost.isEmpty()) null else "${formatCost(cost.sum())} so far",
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (player != null && player.isPlaying) {
+                        IconButton(
+                            onClick = player::togglePlayback,
+                            modifier = Modifier.semantics { contentDescription = "Pause" },
+                        ) {
+                            PauseBarsIcon(color = colors.onSurface, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    if (hasChat) {
+                        TextButton(onClick = { confirmClear = true }) { Text("Clear chat") }
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
         Column(
             modifier = Modifier
-                .fillMaxHeight()
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Ask AI",
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    val cost = messages.orEmpty().mapNotNull { it.cost }
-                    Text(
-                        text = listOfNotNull(
-                            modelName,
-                            if (cost.isEmpty()) null else "${formatCost(cost.sum())} so far",
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                if (player != null && player.isPlaying) {
-                    IconButton(
-                        onClick = player::togglePlayback,
-                        modifier = Modifier.semantics { contentDescription = "Pause" },
-                    ) {
-                        PauseBarsIcon(color = colors.onSurface, modifier = Modifier.size(18.dp))
-                    }
-                }
-                if (hasChat) {
-                    TextButton(onClick = { confirmClear = true }) { Text("Clear chat") }
-                }
-            }
-
             ChatMessages(
                 messages = messages,
                 question = question,
@@ -194,7 +213,6 @@ internal fun TranscriptChatSheet(
         }
     }
 
-    // After the sheet, so that its window opens on top when both are restored.
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },

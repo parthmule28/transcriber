@@ -351,6 +351,25 @@ internal fun TranscriptDetailScreen(
     }
 
     val player = cachedAudioFile?.let { rememberAudioPlayer(it, playbackMemory) }
+
+    // Below the player, so that opening and closing the chat does not interrupt playback.
+    if (chatOpen) {
+        TranscriptChatScreen(
+            messages = chatMessages,
+            question = chatQuestion,
+            isAnswering = aiTask == AiTask.CHAT,
+            error = aiNotice?.takeIf { it.task == AiTask.CHAT && !it.succeeded }?.message,
+            modelName = chatModelName,
+            durationSeconds = transcript.durationSeconds,
+            player = player,
+            onAsk = { question -> onAsk(transcript, question) },
+            onCancel = onCancelAi,
+            onClear = { onClearChat(transcript) },
+            onClose = { chatOpen = false },
+        )
+        return
+    }
+
     val positionMs = player?.currentPositionMs?.collectAsStateWithLifecycle()
     // Read only through derived state, so that a new position recomposes just the rows it changes.
     val activeParagraph = remember(paragraphs, positionMs) {
@@ -384,25 +403,6 @@ internal fun TranscriptDetailScreen(
             onExport = ::shareFile,
             onShareText = ::shareText,
             onDismiss = { shareOpen = false },
-        )
-    }
-
-    if (chatOpen) {
-        TranscriptChatSheet(
-            messages = chatMessages,
-            question = chatQuestion,
-            isAnswering = aiTask == AiTask.CHAT,
-            error = aiNotice?.takeIf { it.task == AiTask.CHAT && !it.succeeded }?.message,
-            modelName = chatModelName,
-            durationSeconds = transcript.durationSeconds,
-            player = player,
-            onAsk = { question -> onAsk(transcript, question) },
-            onCancel = onCancelAi,
-            onClear = { onClearChat(transcript) },
-            onDismiss = {
-                chatOpen = false
-                if (aiTask == AiTask.CHAT) onCancelAi()
-            },
         )
     }
 

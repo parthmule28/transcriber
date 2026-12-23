@@ -51,6 +51,10 @@ internal fun AiActionChips(
     onOpenChat: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val runningIcon = @Composable {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+    }
+
     @Composable
     fun ActionChip(task: AiTask, label: String, runningLabel: String) {
         val isRunning = runningTask == task
@@ -58,11 +62,7 @@ internal fun AiActionChips(
             onClick = { onStart(task) },
             label = { Text(if (isRunning) runningLabel else label) },
             enabled = enabled && runningTask == null,
-            leadingIcon = if (isRunning) {
-                { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) }
-            } else {
-                null
-            },
+            leadingIcon = if (isRunning) runningIcon else null,
         )
     }
 
@@ -70,11 +70,13 @@ internal fun AiActionChips(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
+        val isAnswering = runningTask == AiTask.CHAT
         AssistChip(
             onClick = onOpenChat,
-            label = { Text("Ask AI") },
-            // A running question can be watched again, such as after shared audio opened Home.
-            enabled = runningTask == AiTask.CHAT || (enabled && runningTask == null),
+            label = { Text(if (isAnswering) "Answering…" else "Ask AI") },
+            // The chat can be opened again while it answers.
+            enabled = isAnswering || (enabled && runningTask == null),
+            leadingIcon = if (isAnswering) runningIcon else null,
         )
         ActionChip(AiTask.SUMMARY, if (hasSummary) "Regenerate" else "Summarize", "Summarizing…")
         ActionChip(AiTask.TRANSLATION, if (hasTranslation) "Translate again" else "Translate to English", "Translating…")

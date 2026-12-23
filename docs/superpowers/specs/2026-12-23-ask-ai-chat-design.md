@@ -12,7 +12,7 @@ Ask questions about one transcript and get answers that cite the recording. The 
 
 **Saving.** A question and its answer are stored together once the answer arrives, so the history never holds half an exchange. A failed or cancelled question stays on screen, with the reason and Try again. An answer that was cut off is paid for, so it is saved and marked.
 
-**Where it runs.** In `TranscriptAssistant`, as a third kind of task. Rotation does not cancel or repeat it; Cancel, Clear chat, closing the sheet and deleting the transcript do. While it runs the transcript cannot be edited, summarized or transcribed again.
+**Where it runs.** In `TranscriptAssistant`, as a third kind of task. Rotating or closing the chat does not cancel or repeat it; the answer is there when the chat is opened again. Only Cancel, Clear chat and deleting the transcript stop it. While it runs the transcript cannot be edited, summarized or transcribed again.
 
 **Later changes to the transcript.** The chat is kept when the text is edited or transcribed again, because times still refer to the same audio. New questions use the new text. `TranscriptionCoordinator` rebuilds the row, so it carries the memory over.
 
@@ -20,5 +20,5 @@ Ask questions about one transcript and get answers that cite the recording. The 
 
 ## Behavior
 
-- "Ask AI" opens a full-height sheet with four starter questions, the model, the running cost, Copy, Clear chat with confirmation, and a pause button while the recording plays.
+- "Ask AI" opens a full screen with four starter questions, the model, the running cost, Copy, Clear chat with confirmation, and a pause button while the recording plays.
 - Room version 4 through `MIGRATION_3_4`, never destructive.
