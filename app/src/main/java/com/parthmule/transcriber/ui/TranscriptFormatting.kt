@@ -185,3 +185,14 @@ internal fun canTranscribeFromScratch(status: String, completedChunks: Int): Boo
     JobStatus.PARTIAL.name, JobStatus.CANCELLED.name, JobStatus.FAILED.name -> completedChunks > 0
     else -> false
 }
+
+/** Where [paragraphs] item [index] starts in the [text] it was split from. */
+internal fun paragraphOffset(text: String, paragraphs: List<String>, index: Int): Int {
+    var offset = 0
+    var searchFrom = 0
+    for (paragraph in paragraphs.take(index + 1)) {
+        offset = text.indexOf(paragraph, startIndex = searchFrom).takeIf { it >= 0 } ?: return offset
+        searchFrom = offset + paragraph.length
+    }
+    return offset
+}

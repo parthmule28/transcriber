@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,6 +47,7 @@ import com.parthmule.transcriber.service.RecordingService
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
+import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
@@ -53,6 +55,7 @@ import com.parthmule.transcriber.storage.TranscriptSummary
 import com.parthmule.transcriber.ui.HomeScreen
 import com.parthmule.transcriber.ui.SettingsScreen
 import com.parthmule.transcriber.ui.TranscriptDetailScreen
+import com.parthmule.transcriber.ui.TranscriptDraft
 import com.parthmule.transcriber.ui.formatBatchShareText
 import com.parthmule.transcriber.ui.formatDuration
 import com.parthmule.transcriber.ui.theme.TranscriberTheme
@@ -74,6 +77,7 @@ private sealed interface Screen {
 
 class MainActivity : ComponentActivity() {
     private val selectedAudioUri = mutableStateOf<Uri?>(null)
+    private val transcriptDraft: TranscriptDraft by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,6 +93,8 @@ class MainActivity : ComponentActivity() {
         val transcriptStore = RoomTranscriptStore(
             TranscriptDatabase.getInstance(this).transcriptDao(),
         )
+
+        val exportCache = ExportCache(File(cacheDir, "exports"))
 
         setContent {
             TranscriberTheme {
@@ -152,6 +158,7 @@ class MainActivity : ComponentActivity() {
                             withContext(NonCancellable + Dispatchers.IO) {
                                 val paths = transcriptStore.deleteTranscripts(ids)
                                 paths.forEach { File(it).delete() }
+                                exportCache.clear()
                             }
                             pendingDeleteIds = pendingDeleteIds - idSet
                         }
@@ -443,6 +450,20 @@ class MainActivity : ComponentActivity() {
                             TranscriptDetailScreen(
                                 transcript = loaded,
                                 isJobRunning = activeJob != null,
+                                isThisJobActive = activeJob?.jobId == loaded.id,
+                                draft = transcriptDraft,
+                                exportCache = exportCache,
+                                loadChunks = {
+                                    withContext(Dispatchers.IO) {
+                                        transcriptStore.getCompletedChunks(loaded.id)
+                                            .associate { it.chunkIndex to it.text }
+                                    }
+                                },
+                                onSaveText = { text ->
+                                    withContext(Dispatchers.IO) {
+                                        transcriptStore.updateTranscriptText(loaded.id, text)
+                                    }
+                                },
                                 onBack = { navigateTo(Screen.Home) },
                                 onRename = { target, newTitle ->
                                     scope.launch {
@@ -495,6 +516,7 @@ class MainActivity : ComponentActivity() {
                                                 File(path).delete()
                                             }
                                             transcriptStore.deleteTranscript(target.id)
+                                            exportCache.clear()
                                         }
                                         navigateTo(Screen.Home)
                                     }

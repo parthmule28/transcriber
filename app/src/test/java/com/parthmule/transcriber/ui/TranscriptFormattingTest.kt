@@ -224,4 +224,20 @@ class TranscriptFormattingTest {
         assertEquals(listOf("/tmp/a.m4a", "/tmp/b.m4a"), deletedPaths)
         assertEquals(listOf("c"), store.observeSummaries().first().map { it.id })
     }
+
+    @Test
+    fun paragraphOffset_findsDisplayedParagraphInOriginalText() {
+        val text = "Yes.\n\nYes.\n" + "This sentence is repeated many times over. ".repeat(60).trim() + "\nThe end."
+        val paragraphs = splitIntoDisplayParagraphs(text)
+        assertTrue(paragraphs.size > 5)
+
+        paragraphs.forEachIndexed { index, paragraph ->
+            assertTrue("$index", text.startsWith(paragraph, paragraphOffset(text, paragraphs, index)))
+        }
+        val offsets = paragraphs.indices.map { paragraphOffset(text, paragraphs, it) }
+        assertEquals("each paragraph has its own place", offsets.distinct().sorted(), offsets)
+        assertEquals(0, paragraphOffset(text, paragraphs, -1))
+        assertEquals(offsets.last(), paragraphOffset(text, paragraphs, 999))
+        assertEquals(0, paragraphOffset("", emptyList(), 0))
+    }
 }

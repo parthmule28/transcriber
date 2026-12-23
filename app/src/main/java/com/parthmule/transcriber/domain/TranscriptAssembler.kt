@@ -36,6 +36,10 @@ object TranscriptAssembler {
         return mergedWords.joinToString(" ")
     }
 
+    /** True if [transcriptText] has content that rebuilding from [chunks] would replace. */
+    fun isEdited(transcriptText: String, chunks: Map<Int, String>): Boolean =
+        transcriptText.isNotBlank() && transcriptText.trim() != assemble(chunks)
+
     private fun findOverlapWordCount(existing: List<String>, incoming: List<String>): Int {
         val maxCandidate = minOf(MAX_OVERLAP_WORDS, existing.size, incoming.size)
         for (size in maxCandidate downTo MIN_OVERLAP_WORDS) {

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,12 +42,13 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -233,17 +235,6 @@ fun HomeScreen(
                 LargeTopAppBar(
                     title = { Text("Transcriber") },
                     actions = {
-                        if (activeJob == null && !isRecording && !isStartingJob) {
-                            TextButton(onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Import")
-                            }
-                        }
                         if (canSearch) {
                             IconButton(
                                 onClick = {
@@ -278,42 +269,19 @@ fun HomeScreen(
                 )
             }
         },
-        floatingActionButton = {
+        bottomBar = {
             if (!isSelectionMode && activeJob == null && !isRecording && !isStartingJob) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onStartRecording()
-                        },
-                        containerColor = colors.secondaryContainer,
-                        contentColor = colors.onSecondaryContainer,
-                        icon = {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .background(colors.onSecondaryContainer, CircleShape),
-                            )
-                        },
-                        text = { Text("Record") },
-                    )
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (readyToTranscribe) onStartLiveRecording() else onOpenSettings()
-                        },
-                        containerColor = colors.errorContainer,
-                        contentColor = colors.onErrorContainer,
-                        icon = {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .background(colors.error, CircleShape),
-                            )
-                        },
-                        text = { Text("Live") },
-                    )
-                }
+                CreateBar(
+                    onAddFile = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                    onRecord = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onStartRecording()
+                    },
+                    onLive = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (readyToTranscribe) onStartLiveRecording() else onOpenSettings()
+                    },
+                )
             }
         },
     ) { innerPadding ->
@@ -321,6 +289,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding(),
         ) {
             AnimatedVisibility(visible = searchOpen) {
@@ -583,7 +552,7 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "No recordings yet.\nTap Record to capture audio, or Import to pick a file.",
+                            text = "No recordings yet.\nTap Record to capture audio, or Add file to pick one.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -615,11 +584,87 @@ fun HomeScreen(
                     )
                 }
             }
-
-            item(key = "fab-spacer") { Spacer(modifier = Modifier.height(88.dp)) }
         }
         }
     }
+}
+
+/** The three ways to start a transcript. Widths follow label length so they fit a 360dp screen. */
+@Composable
+private fun CreateBar(
+    onAddFile: () -> Unit,
+    onRecord: () -> Unit,
+    onLive: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    BottomAppBar(contentPadding = PaddingValues(horizontal = 12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CreateButton(
+                label = "Add file",
+                containerColor = colors.secondaryContainer,
+                contentColor = colors.onSecondaryContainer,
+                onClick = onAddFile,
+                modifier = Modifier.weight(1.25f),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+            CreateButton(
+                label = "Record",
+                containerColor = colors.secondaryContainer,
+                contentColor = colors.onSecondaryContainer,
+                onClick = onRecord,
+                modifier = Modifier.weight(1.1f),
+            ) {
+                RecordDot(colors.onSecondaryContainer)
+            }
+            CreateButton(
+                label = "Live",
+                containerColor = colors.errorContainer,
+                contentColor = colors.onErrorContainer,
+                onClick = onLive,
+                modifier = Modifier.weight(0.9f),
+            ) {
+                RecordDot(colors.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateButton(
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: @Composable () -> Unit,
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+        ),
+        contentPadding = PaddingValues(horizontal = 8.dp),
+    ) {
+        icon()
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun RecordDot(color: Color) {
+    Box(
+        modifier = Modifier
+            .size(10.dp)
+            .background(color, CircleShape),
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

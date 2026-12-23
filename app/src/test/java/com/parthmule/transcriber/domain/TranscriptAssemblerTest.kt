@@ -1,6 +1,8 @@
 package com.parthmule.transcriber.domain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class TranscriptAssemblerTest {
@@ -70,5 +72,22 @@ class TranscriptAssemblerTest {
         )
 
         assertEquals("We finished the call. Next topic is budget.", text)
+    }
+
+    @Test
+    fun isEdited_detectsTextThatDiffersFromSavedParts() {
+        val parts = mapOf(0 to "We left early yesterday morning.", 1 to "Yesterday morning, we visited Mom.")
+        val assembled = TranscriptAssembler.assemble(parts)
+
+        assertFalse(TranscriptAssembler.isEdited(assembled, parts))
+        assertFalse(TranscriptAssembler.isEdited("  $assembled\n", parts))
+        assertTrue(TranscriptAssembler.isEdited(assembled.replace("Mom", "Mum"), parts))
+        assertTrue(TranscriptAssembler.isEdited(assembled.replace(". ", ".\n\n").replace(", ", ",\n"), parts))
+    }
+
+    @Test
+    fun isEdited_isFalseWhenNothingWouldBeLost() {
+        assertFalse(TranscriptAssembler.isEdited("", mapOf(0 to "Saved part.")))
+        assertFalse(TranscriptAssembler.isEdited("   ", emptyMap()))
     }
 }

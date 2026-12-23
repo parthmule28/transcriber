@@ -3,11 +3,14 @@ package com.parthmule.transcriber.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.database.SQLException
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,10 +28,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -36,11 +38,14 @@ import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -69,10 +74,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.parthmule.transcriber.data.CuratedSttModels
+import com.parthmule.transcriber.domain.TranscriptAssembler
+import com.parthmule.transcriber.domain.TranscriptExporter
+import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
 import java.io.File
+import java.io.IOException
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +99,11 @@ private data class ReaderSearchState(
 fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
+    isThisJobActive: Boolean,
+    draft: TranscriptDraft,
+    exportCache: ExportCache,
+    loadChunks: suspend () -> Map<Int, String>,
+    onSaveText: suspend (String) -> Unit,
     onBack: () -> Unit,
     onRename: (TranscriptEntity, String) -> Unit,
     onRetry: (TranscriptEntity) -> Unit,
@@ -100,9 +115,13 @@ fun TranscriptDetailScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val playbackMemory = rememberSaveable(transcript.id, saver = PlaybackMemory.Saver) { PlaybackMemory() }
 
+    var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRetranscribe by remember { mutableStateOf(false) }
+    var shareOpen by remember { mutableStateOf(false) }
+    var confirmResume by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf(transcript.title) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -118,7 +137,7 @@ fun TranscriptDetailScreen(
                 val saved = withContext(Dispatchers.IO) {
                     try {
                         context.contentResolver.openOutputStream(uri)?.use { stream ->
-                            stream.write(transcript.transcriptText.toByteArray(Charsets.UTF_8))
+                            stream.write(TranscriptExporter.toPlainText(transcript).toByteArray(Charsets.UTF_8))
                         } != null
                     } catch (_: Exception) {
                         false
@@ -128,6 +147,46 @@ fun TranscriptDetailScreen(
                     if (saved) "Transcript saved." else "Could not save transcript file.",
                 )
             }
+        }
+    }
+
+    fun shareText() {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, transcript.title)
+            putExtra(Intent.EXTRA_TEXT, transcript.transcriptText)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Share transcript"))
+    }
+
+    fun shareFile(format: ExportFormat) {
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                val content = when (format) {
+                    ExportFormat.PlainText -> TranscriptExporter.toPlainText(transcript)
+                    ExportFormat.Markdown -> TranscriptExporter.toMarkdown(transcript)
+                    ExportFormat.Subtitles -> TranscriptExporter.toSrt(transcript, loadChunks())
+                }
+                val fileName = TranscriptExporter.fileName(transcript.title, format.extension)
+                try {
+                    exportCache.write(fileName, content, System.currentTimeMillis())
+                } catch (_: IOException) {
+                    null
+                }
+            }
+            if (file == null) {
+                snackbarHostState.showSnackbar("Could not create the file.")
+                return@launch
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                // Messaging apps rarely accept Markdown or SubRip types; the extension carries the format.
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, transcript.title)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, "Share ${file.name}"))
         }
     }
 
@@ -196,6 +255,62 @@ fun TranscriptDetailScreen(
     }
 
     val colors = MaterialTheme.colorScheme
+
+    if (draft.jobId == transcript.id) {
+        TranscriptEditor(
+            draft = draft,
+            savedText = transcript.transcriptText,
+            fontSizeSp = fontSizeSp,
+            onSave = {
+                val text = draft.beginSave()
+                if (text != null) {
+                    scope.launch {
+                        try {
+                            onSaveText(text)
+                            draft.clear()
+                        } catch (_: SQLException) {
+                            Toast.makeText(context, "Could not save. Your edits are still here.", Toast.LENGTH_LONG).show()
+                        } finally {
+                            draft.endSave()
+                        }
+                    }
+                }
+            },
+            onClose = draft::clear,
+        )
+        return
+    }
+
+    if (shareOpen) {
+        ExportSheet(
+            onExport = ::shareFile,
+            onShareText = ::shareText,
+            onDismiss = { shareOpen = false },
+        )
+    }
+
+    if (confirmResume) {
+        AlertDialog(
+            onDismissRequest = { confirmResume = false },
+            title = { Text("Replace your edits?") },
+            text = { Text("Continuing rebuilds this transcript from the original transcription, so your edits will be lost.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmResume = false
+                        onRetry(transcript)
+                    },
+                ) {
+                    Text("Continue")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResume = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     if (renameOpen) {
         val trimmedDraft = renameDraft.trim()
@@ -287,7 +402,7 @@ fun TranscriptDetailScreen(
                         text = transcript.title,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.clickable(onClickLabel = "Rename") {
                             renameDraft = transcript.title
                             renameOpen = true
                         },
@@ -302,17 +417,6 @@ fun TranscriptDetailScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            renameDraft = transcript.title
-                            renameOpen = true
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Edit,
-                            contentDescription = "Rename",
-                        )
-                    }
                     if (transcript.transcriptText.isNotBlank()) {
                         IconButton(
                             onClick = {
@@ -330,11 +434,47 @@ fun TranscriptDetailScreen(
                             )
                         }
                     }
-                    IconButton(onClick = { confirmDelete = true }) {
-                        Icon(
-                            imageVector = Icons.Filled.Delete,
-                            contentDescription = "Delete",
-                        )
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "More options",
+                            )
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                onClick = {
+                                    menuOpen = false
+                                    renameDraft = transcript.title
+                                    renameOpen = true
+                                },
+                            )
+                            if (transcript.transcriptText.isNotBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("Edit text") },
+                                    onClick = {
+                                        menuOpen = false
+                                        // LazyColumn item 0 is the metadata header.
+                                        val cursor = paragraphOffset(
+                                            transcript.transcriptText,
+                                            paragraphs,
+                                            listState.firstVisibleItemIndex - 1,
+                                        )
+                                        draft.start(transcript.id, transcript.transcriptText, cursor)
+                                    },
+                                    enabled = transcript.status != JobStatus.RUNNING.name && !isThisJobActive,
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                onClick = {
+                                    menuOpen = false
+                                    confirmDelete = true
+                                },
+                                colors = MenuDefaults.itemColors(textColor = colors.error),
+                            )
+                        }
                     }
                 },
             )
@@ -355,20 +495,13 @@ fun TranscriptDetailScreen(
                         Text("A+")
                     }
                     IconButton(
-                        onClick = {
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, transcript.title)
-                                putExtra(Intent.EXTRA_TEXT, transcript.transcriptText)
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, "Share transcript"))
-                        },
+                        onClick = { shareOpen = true },
                         enabled = transcript.transcriptText.isNotBlank(),
                     ) {
                         Icon(Icons.Filled.Share, contentDescription = "Share")
                     }
                     TextButton(
-                        onClick = { exportLauncher.launch(suggestTxtFilename(transcript.title)) },
+                        onClick = { exportLauncher.launch(TranscriptExporter.fileName(transcript.title, "txt")) },
                         enabled = transcript.transcriptText.isNotBlank(),
                     ) {
                         Text("Save .txt")
@@ -490,12 +623,19 @@ fun TranscriptDetailScreen(
                         }
 
                         if (cachedAudioFile != null) {
-                            AudioPlayerCard(audioFile = cachedAudioFile)
+                            AudioPlayerCard(audioFile = cachedAudioFile, memory = playbackMemory)
                         }
 
                         if (canRetry) {
                             Button(
-                                onClick = { onRetry(transcript) },
+                                onClick = {
+                                    scope.launch {
+                                        val edited = withContext(Dispatchers.Default) {
+                                            TranscriptAssembler.isEdited(transcript.transcriptText, loadChunks())
+                                        }
+                                        if (edited) confirmResume = true else onRetry(transcript)
+                                    }
+                                },
                                 enabled = !isJobRunning,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -626,10 +766,4 @@ private fun buildMetadataSummary(
     }
     entity.totalCost?.let { parts += formatCost(it) }
     return parts.joinToString(" · ")
-}
-
-private fun suggestTxtFilename(title: String): String {
-    val withoutExtension = title.substringBeforeLast('.', missingDelimiterValue = title)
-    val sanitized = withoutExtension.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "transcript" }
-    return "$sanitized.txt"
 }
