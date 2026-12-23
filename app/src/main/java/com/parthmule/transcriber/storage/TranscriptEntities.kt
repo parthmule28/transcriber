@@ -6,6 +6,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 enum class JobStatus {
+    RECORDED,
     RUNNING,
     COMPLETED,
     PARTIAL,
