@@ -80,9 +80,34 @@ object CuratedSttModels {
     val IDS: Set<String> = ALL.map { it.id }.toSet()
 }
 
+/** A spoken language the user can pin; a null [code] lets the model detect it. */
+data class CuratedLanguage(
+    val code: String?,
+    val displayName: String,
+)
+
+object CuratedLanguages {
+    val ALL: List<CuratedLanguage> = listOf(
+        CuratedLanguage(code = null, displayName = "Auto-detect"),
+        CuratedLanguage(code = "en", displayName = "English"),
+        CuratedLanguage(code = "hi", displayName = "Hindi"),
+        CuratedLanguage(code = "mr", displayName = "Marathi"),
+        CuratedLanguage(code = "gu", displayName = "Gujarati"),
+        CuratedLanguage(code = "ta", displayName = "Tamil"),
+        CuratedLanguage(code = "te", displayName = "Telugu"),
+        CuratedLanguage(code = "es", displayName = "Spanish"),
+        CuratedLanguage(code = "fr", displayName = "French"),
+        CuratedLanguage(code = "de", displayName = "German"),
+        CuratedLanguage(code = "ar", displayName = "Arabic"),
+        CuratedLanguage(code = "ja", displayName = "Japanese"),
+    )
+
+    val CODES: Set<String> = ALL.mapNotNull { it.code }.toSet()
+}
+
 /**
  * Stores the OpenRouter API key encrypted via [SecretCipher] alongside non-secret
- * app preferences (ZDR acknowledgement and selected transcription model).
+ * app preferences (ZDR acknowledgement, selected transcription model and language).
  */
 class ApiKeyStore(
     private val prefs: KeyValueStore,
@@ -142,9 +167,19 @@ class ApiKeyStore(
         prefs.putString(KEY_SELECTED_MODEL, modelId)
     }
 
+    /** Selected spoken language, or null for auto-detect. */
+    fun selectedLanguageCode(): String? =
+        prefs.getString(KEY_SELECTED_LANGUAGE)?.takeIf { it in CuratedLanguages.CODES }
+
+    fun setSelectedLanguageCode(code: String?) {
+        require(code == null || code in CuratedLanguages.CODES) { "Unsupported transcription language." }
+        prefs.putString(KEY_SELECTED_LANGUAGE, code)
+    }
+
     companion object {
         const val KEY_API_CIPHERTEXT = "openrouter_api_key_ciphertext"
         const val KEY_ZDR_ACKNOWLEDGED = "zdr_acknowledged"
         const val KEY_SELECTED_MODEL = "selected_model_id"
+        const val KEY_SELECTED_LANGUAGE = "selected_language_code"
     }
 }

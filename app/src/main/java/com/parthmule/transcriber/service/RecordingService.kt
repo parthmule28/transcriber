@@ -282,6 +282,7 @@ class RecordingService : Service() {
             )
             val apiKey = apiKeyStore.loadKey()
             val modelId = apiKeyStore.selectedModelId()
+            val language = apiKeyStore.selectedLanguageCode()
             if (apiKey == null) {
                 RecordingServiceState.setError("Add an OpenRouter API key in Settings before starting live transcription.")
                 segDir.deleteRecursively()
@@ -387,6 +388,7 @@ class RecordingService : Service() {
                                     audioFile = segFile,
                                     mimeType = "audio/wav",
                                     model = modelId,
+                                    language = language,
                                 )
                                 completedTexts[segIndex] = result.text
                                 val cost = result.usage?.cost

@@ -75,7 +75,7 @@ class ChunkTranscriptionRunner(
         apiKey: String,
         model: String,
         chunks: List<PreparedChunk>,
-        language: String? = "en",
+        language: String? = null,
         onEvent: (ChunkEvent) -> Unit = {},
     ): ChunkRunReport {
         val byIndex = chunks.associateBy { it.index }
@@ -95,7 +95,7 @@ class ChunkTranscriptionRunner(
         model: String,
         chunkIndices: List<Int>,
         totalChunks: Int = chunkIndices.size,
-        language: String? = "en",
+        language: String? = null,
         prepareChunk: suspend (index: Int) -> PreparedChunk,
         onChunkFinished: (PreparedChunk) -> Unit = {},
         onEvent: (ChunkEvent) -> Unit = {},

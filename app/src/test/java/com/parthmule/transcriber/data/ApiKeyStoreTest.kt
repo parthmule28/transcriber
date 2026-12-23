@@ -116,4 +116,38 @@ class ApiKeyStoreTest {
         val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
         store.setSelectedModelId("unknown/model")
     }
+
+    @Test
+    fun selectedLanguage_defaultsToAutoDetect() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+
+        assertNull(store.selectedLanguageCode())
+        assertEquals(CuratedLanguage(null, "Auto-detect"), CuratedLanguages.ALL.first())
+    }
+
+    @Test
+    fun selectedLanguage_persistsChoiceAndResetsToAutoDetect() {
+        val prefs = InMemoryKeyValueStore()
+        val store = ApiKeyStore(prefs, ReversingFakeCipher())
+
+        store.setSelectedLanguageCode("hi")
+        assertEquals("hi", ApiKeyStore(prefs, ReversingFakeCipher()).selectedLanguageCode())
+
+        store.setSelectedLanguageCode(null)
+        assertNull(store.selectedLanguageCode())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun selectedLanguage_rejectsUnknownCode() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.setSelectedLanguageCode("xx")
+    }
+
+    @Test
+    fun selectedLanguage_unknownStoredCodeRevertsToAutoDetect() {
+        val prefs = InMemoryKeyValueStore()
+        prefs.putString("selected_language_code", "klingon")
+
+        assertNull(ApiKeyStore(prefs, ReversingFakeCipher()).selectedLanguageCode())
+    }
 }
