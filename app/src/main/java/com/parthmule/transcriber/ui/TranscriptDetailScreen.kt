@@ -359,6 +359,7 @@ internal fun TranscriptDetailScreen(
             when (aiNotice.task) {
                 AiTask.SUMMARY -> summaryExpanded = true
                 AiTask.TRANSLATION -> showTranslation = true
+                AiTask.CHAT -> Unit
             }
         }
         // In its own coroutine: marking the notice as shown restarts this effect.
