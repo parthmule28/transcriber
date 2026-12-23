@@ -21,6 +21,15 @@ object TranscriptAssembler {
         for (nextChunk in ordered.drop(1)) {
             val nextWords = nextChunk.split(WHITESPACE)
             val overlap = findOverlapWordCount(mergedWords, nextWords)
+            if (overlap > 0 && nextWords.size > overlap) {
+                val nextFirstChar = nextWords[overlap].firstOrNull { it.isLetter() }
+                val prevTail = mergedWords.last()
+                if (nextFirstChar != null && nextFirstChar.isLowerCase() && prevTail.lastOrNull() in SENTENCE_ENDINGS) {
+                    val prevStem = prevTail.trimEnd { !it.isLetterOrDigit() }
+                    val incomingPunctuation = nextWords[overlap - 1].takeLastWhile { !it.isLetterOrDigit() }
+                    mergedWords[mergedWords.lastIndex] = prevStem + incomingPunctuation
+                }
+            }
             mergedWords.addAll(nextWords.drop(overlap))
         }
 
@@ -48,5 +57,6 @@ object TranscriptAssembler {
         return word.lowercase().trim { !it.isLetterOrDigit() }
     }
 
+    private val SENTENCE_ENDINGS = setOf('.', '!', '?')
     private val WHITESPACE = Regex("\\s+")
 }

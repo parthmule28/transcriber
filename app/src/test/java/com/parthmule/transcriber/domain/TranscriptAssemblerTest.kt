@@ -27,7 +27,7 @@ class TranscriptAssemblerTest {
             ),
         )
 
-        assertEquals("We will call Mom tomorrow morning. we can leave at nine.", text)
+        assertEquals("We will call Mom tomorrow morning, we can leave at nine.", text)
     }
 
     @Test
@@ -53,5 +53,22 @@ class TranscriptAssemblerTest {
         )
 
         assertEquals("First sentence. Second sentence.", text)
+    }
+
+    @Test
+    fun emptyMap_returnsEmptyString() {
+        assertEquals("", TranscriptAssembler.assemble(emptyMap()))
+    }
+
+    @Test
+    fun preservesSentencePeriodWhenNextChunkStartsNewSentence() {
+        val text = TranscriptAssembler.assemble(
+            mapOf(
+                0 to "We finished the call.",
+                1 to "The call. Next topic is budget.",
+            ),
+        )
+
+        assertEquals("We finished the call. Next topic is budget.", text)
     }
 }

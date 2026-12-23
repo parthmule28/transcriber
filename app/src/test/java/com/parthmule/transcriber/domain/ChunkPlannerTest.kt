@@ -82,4 +82,34 @@ class ChunkPlannerTest {
             overlapSeconds = 10.0,
         )
     }
+
+    @Test
+    fun slightlyOverTargetDuration_absorbsTinyTailIntoSingleChunk() {
+        val chunks = ChunkPlanner.plan(totalDurationSeconds = 305.0)
+
+        assertEquals(1, chunks.size)
+        assertEquals(0.0, chunks[0].startSeconds, 0.0001)
+        assertEquals(305.0, chunks[0].durationSeconds, 0.0001)
+    }
+
+    @Test
+    fun silenceSnapDoesNotLeaveTinyTailChunk() {
+        val chunks = ChunkPlanner.plan(
+            totalDurationSeconds = 605.0,
+            quietMidpointsSeconds = listOf(304.9),
+        )
+
+        assertEquals(2, chunks.size)
+        assertEquals(304.9, chunks[0].endSeconds, 0.0001)
+        assertEquals(302.9, chunks[1].startSeconds, 0.0001)
+        assertEquals(605.0, chunks[1].endSeconds, 0.0001)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsNegativeSilenceSnapWindow() {
+        ChunkPlanner.plan(
+            totalDurationSeconds = 120.0,
+            silenceSnapWindowSeconds = -1.0,
+        )
+    }
 }

@@ -42,8 +42,11 @@ object ChunkPlanner {
         require(overlapSeconds < targetChunkSeconds) {
             "overlapSeconds must be smaller than targetChunkSeconds."
         }
+        require(silenceSnapWindowSeconds.isFinite() && silenceSnapWindowSeconds >= 0.0) {
+            "silenceSnapWindowSeconds must be non-negative and finite."
+        }
 
-        if (totalDurationSeconds <= targetChunkSeconds) {
+        if (totalDurationSeconds <= targetChunkSeconds + silenceSnapWindowSeconds) {
             return listOf(AudioChunk(index = 0, startSeconds = 0.0, durationSeconds = totalDurationSeconds))
         }
 
@@ -57,7 +60,7 @@ object ChunkPlanner {
 
         while (start < totalDurationSeconds) {
             val remaining = totalDurationSeconds - start
-            if (remaining <= targetChunkSeconds) {
+            if (remaining <= targetChunkSeconds + silenceSnapWindowSeconds) {
                 chunks += AudioChunk(
                     index = index,
                     startSeconds = start,
@@ -68,12 +71,17 @@ object ChunkPlanner {
 
             val idealSplit = start + targetChunkSeconds
             val minWindow = (idealSplit - silenceSnapWindowSeconds).coerceAtLeast(start + overlapSeconds + 0.001)
-            val maxWindow = (idealSplit + silenceSnapWindowSeconds).coerceAtMost(totalDurationSeconds - 0.001)
+            val maxWindow = (idealSplit + silenceSnapWindowSeconds)
+                .coerceAtMost(totalDurationSeconds - overlapSeconds - silenceSnapWindowSeconds)
 
-            val split = sortedQuiet
-                .filter { it in minWindow..maxWindow }
-                .minByOrNull { abs(it - idealSplit) }
-                ?: idealSplit
+            val split = if (minWindow <= maxWindow) {
+                sortedQuiet
+                    .filter { it in minWindow..maxWindow }
+                    .minByOrNull { abs(it - idealSplit) }
+                    ?: idealSplit
+            } else {
+                idealSplit
+            }
 
             chunks += AudioChunk(
                 index = index,
