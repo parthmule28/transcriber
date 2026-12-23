@@ -3,6 +3,7 @@ package com.parthmule.transcriber.ui
 import com.parthmule.transcriber.storage.InMemoryTranscriptStore
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.storage.TranscriptSummary
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -251,5 +252,17 @@ class TranscriptFormattingTest {
         assertEquals(0, paragraphOffset(text, paragraphs, -1))
         assertEquals(offsets.last(), paragraphOffset(text, paragraphs, 999))
         assertEquals(0, paragraphOffset("", emptyList(), 0))
+    }
+
+    @Test
+    fun visibleTranscripts_hidesActiveAndPendingDeleteRows() {
+        fun row(id: String) = TranscriptSummary(id, id, 1.0, "m", JobStatus.RUNNING.name, 0, 0, "", null, 1L, 1L)
+        val rows = listOf("job", "live", "deleting", "done").map(::row)
+
+        fun visible(job: String?, recording: String?, deleting: Set<String>) =
+            visibleTranscripts(rows, job, recording, deleting).map { it.id }
+
+        assertEquals(listOf("done"), visible("job", "live", setOf("deleting")))
+        assertEquals(listOf("job", "live", "deleting", "done"), visible(null, null, emptySet()))
     }
 }

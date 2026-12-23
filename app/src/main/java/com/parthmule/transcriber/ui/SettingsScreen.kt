@@ -63,6 +63,7 @@ import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.network.Release
 import com.parthmule.transcriber.network.TranscriptionApi
 import com.parthmule.transcriber.network.UpdateCheckResult
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -267,7 +268,7 @@ fun SettingsScreen(
                                                 "ZDR not confirmed on key"
                                             }
                                             val remaining = keyStatus.limitRemaining?.let {
-                                                String.format(" · $%.2f cap remaining", it)
+                                                String.format(Locale.US, " · $%.2f cap remaining", it)
                                             }.orEmpty()
                                             "Key OK (${keyStatus.label ?: "active"}): $zdrLabel$remaining · ${models.size} curated model(s) ready."
                                         } catch (error: OpenRouterException) {

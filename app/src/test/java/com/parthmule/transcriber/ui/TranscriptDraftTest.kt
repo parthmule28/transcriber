@@ -3,7 +3,9 @@ package com.parthmule.transcriber.ui
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscriptDraftTest {
@@ -47,5 +49,15 @@ class TranscriptDraftTest {
         assertEquals(TextFieldValue("Hello", TextRange(3)), draft.value)
         draft.start("job-1", "Hello", cursor = 99)
         assertEquals(TextRange(5), draft.value.selection)
+    }
+
+    @Test
+    fun isEditing_lastsFromStartUntilClear() {
+        val draft = TranscriptDraft()
+        assertFalse(draft.isEditing)
+        draft.start("job-1", "Text.", cursor = 0)
+        assertTrue(draft.isEditing)
+        draft.clear()
+        assertFalse(draft.isEditing)
     }
 }

@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.service
 
+import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.storage.InMemoryTranscriptStore
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
@@ -7,6 +8,7 @@ import com.parthmule.transcriber.storage.TranscriptStore
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -25,11 +27,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Android destroying the service cancels the capture job, possibly right after a discard. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LiveRecordingFinisherTest {
     private val root = Files.createTempDirectory("live_finish_").toFile()
     private val audio = File(root, "recordings/live-1.wav").apply {
         parentFile!!.mkdirs()
-        writeText("audio")
+        WavWriter(this).use { it.writeSamples(ShortArray(100)) }
     }
     private val segmentDir = File(root, "live_segments/live-1").apply {
         mkdirs()
@@ -190,6 +193,18 @@ class LiveRecordingFinisherTest {
 
         assertFalse(audio.exists())
         assertNull(rows.getTranscript("live-1"))
+    }
+
+    @Test
+    fun microphoneThatNeverWorked_leavesNoEmptyRecording() = runTest {
+        WavWriter(audio).close()
+        rows.upsertTranscript(session)
+
+        finish(results(done = 0, total = 0))
+
+        assertFalse(audio.exists())
+        assertNull(rows.getTranscript("live-1"))
+        assertNull(finished)
     }
 
     @Test

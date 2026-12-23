@@ -140,9 +140,9 @@ class AudioChunkExtractor(
         val wavFile = File(outputDir, chunkFileName(chunk.index, "wav"))
         try {
             decodeToWavChunk(uri, chunk, wavFile, isCancelled)
-        } catch (cancelled: CancellationException) {
+        } catch (error: Exception) {
             wavFile.delete()
-            throw cancelled
+            throw error
         }
         val size = wavFile.length()
         check(size in 1L..MAX_UPLOAD_BYTES) {
@@ -215,9 +215,9 @@ class AudioChunkExtractor(
             val wavFile = File(outputDir, chunkFileName(chunk.index, "wav"))
             try {
                 decodeToWavChunk(Uri.fromFile(file), chunk, wavFile, isCancelled)
-            } catch (cancelled: CancellationException) {
+            } catch (error: Exception) {
                 wavFile.delete()
-                throw cancelled
+                throw error
             }
             val size = wavFile.length()
             check(size in 1L..MAX_UPLOAD_BYTES) {

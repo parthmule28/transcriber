@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.service
 
+import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.domain.TranscriptAssembler
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
@@ -19,8 +20,8 @@ internal data class LiveSegmentResults(
 )
 
 /**
- * Ends a live session: saves it, or deletes it only if the user discarded it.
- * Returns null when discarded.
+ * Ends a live session: saves it, or deletes it only if the user discarded it or the microphone
+ * never delivered any audio. Returns null when deleted.
  *
  * Runs to the end even if the caller is cancelled, which happens when Android destroys the
  * service. Cancel [uploads] first to avoid waiting for them.
@@ -38,14 +39,15 @@ internal suspend fun finishLiveRecording(
 ): FinishedRecording? = withContext(NonCancellable) {
     // Wait first: an upload that is still saving would bring a deleted row back.
     uploads?.join()
-    if (isDiscarded()) {
+    val segments = results()
+    val hasNothing = segments.texts.isEmpty() && audioFile.length() <= WavWriter.HEADER_SIZE_BYTES
+    if (isDiscarded() || hasNothing) {
         audioFile.delete()
         segmentDir.deleteRecursively()
         runCatching { store.deleteTranscript(session.id) }
         return@withContext null
     }
 
-    val segments = results()
     val doneCount = segments.texts.size
     val hasGaps = doneCount < segments.totalSegments
     val status = when {

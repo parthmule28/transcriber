@@ -74,6 +74,11 @@ sealed class OpenRouterException(
         statusCode = statusCode,
     )
 
+    /** Not from OpenRouter: this part of the recording could not be prepared for upload. */
+    class UnreadableAudio : OpenRouterException(
+        userMessage = "Part of this audio could not be read. Resume to try it again.",
+    )
+
     class NetworkFailure : OpenRouterException(
         userMessage = "Could not reach OpenRouter. Check your internet connection.",
     )

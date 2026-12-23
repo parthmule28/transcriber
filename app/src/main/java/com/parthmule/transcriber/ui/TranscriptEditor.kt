@@ -46,6 +46,9 @@ class TranscriptDraft : ViewModel() {
     var isSaving by mutableStateOf(false)
         private set
 
+    val isEditing: Boolean
+        get() = jobId != null
+
     fun start(jobId: String, text: String, cursor: Int) {
         value = TextFieldValue(text, TextRange(cursor))
         this.jobId = jobId

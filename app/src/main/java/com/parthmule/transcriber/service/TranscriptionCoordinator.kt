@@ -25,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -247,7 +248,16 @@ class TranscriptionCoordinator(
                             )
                         }
                         val ctx = currentCoroutineContext()
-                        val extracted = session.extractChunk(span, jobTempDir) { !ctx.isActive }
+                        val extracted = try {
+                            session.extractChunk(span, jobTempDir) { !ctx.isActive }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            ctx.ensureActive()
+                            // One damaged part must not block the rest, but a missing file fails them all.
+                            if (!audioFile.isFile) throw error
+                            throw OpenRouterException.UnreadableAudio()
+                        }
                         fileToChunkIndex[extracted.file.absolutePath] = span.index
                         PreparedChunk(span.index, extracted.file, extracted.mimeType)
                     },
@@ -292,14 +302,17 @@ class TranscriptionCoordinator(
                 }
                 val errorMessage = runReport.primaryError()?.userMessage
                 val keepSourceAudio = audioFile.parentFile?.name == "recordings"
-                val remainingCachedPath = if (isComplete && !keepSourceAudio) {
-                    audioFile.delete()
-                    null
-                } else {
-                    sourceAudioPath
-                }
+                val deleteSourceAudio = isComplete && !keepSourceAudio
 
-                return saveProgress(finalStatus, errorMessage, totalCost, remainingCachedPath)
+                // Save first: the audio is the only way to redo a transcript that was not stored.
+                val saved = saveProgress(
+                    status = finalStatus,
+                    errorMessage = errorMessage,
+                    totalCost = totalCost,
+                    cachedAudioPath = if (deleteSourceAudio) null else sourceAudioPath,
+                )
+                if (deleteSourceAudio) audioFile.delete()
+                return saved
             }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
