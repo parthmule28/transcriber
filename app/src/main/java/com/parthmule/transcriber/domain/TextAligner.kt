@@ -104,7 +104,7 @@ internal object TextAligner {
         return tokens
     }
 
-    private fun isWrittenWithoutSpaces(codePoint: Int): Boolean =
+    fun isWrittenWithoutSpaces(codePoint: Int): Boolean =
         Character.isLetter(codePoint) && UnicodeScript.of(codePoint) in SCRIPTS_WITHOUT_SPACES
 
     private class Range(val aFrom: Int, val aTo: Int, val bFrom: Int, val bTo: Int)
