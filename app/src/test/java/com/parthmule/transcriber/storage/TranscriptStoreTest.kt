@@ -3,6 +3,7 @@ package com.parthmule.transcriber.storage
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -94,5 +95,50 @@ class TranscriptStoreTest {
 
         assertTrue("$error", error is IllegalArgumentException)
         assertEquals("Keep me", store.getTranscript("job-1")!!.transcriptText)
+    }
+
+    @Test
+    fun saveSummary_addsOnlyTheSummary() = runTest {
+        val store = InMemoryTranscriptStore()
+        val original = entity("job-1", createdAt = 1000L, text = "Hello Mom").copy(translatedText = "Hi")
+        store.upsertTranscript(original)
+
+        assertTrue(store.saveSummary("job-1", "Hello Mom", "A call.", "{}", "Call", "m", 0.001))
+
+        assertEquals(
+            original.copy(
+                summaryText = "A call.", actionItemsJson = "{}", suggestedTitle = "Call",
+                summaryModelId = "m", summaryCost = 0.001,
+            ),
+            store.getTranscript("job-1"),
+        )
+    }
+
+    @Test
+    fun saveTranslation_addsOnlyTheTranslation() = runTest {
+        val store = InMemoryTranscriptStore()
+        val original = entity("job-1", createdAt = 1000L, text = "नमस्ते").copy(summaryText = "A call.")
+        store.upsertTranscript(original)
+
+        assertTrue(store.saveTranslation("job-1", "नमस्ते", "Hello", "en"))
+
+        assertEquals(
+            original.copy(translatedText = "Hello", translatedLanguage = "en"),
+            store.getTranscript("job-1"),
+        )
+    }
+
+    @Test
+    fun resultsForReplacedOrDeletedTranscripts_areRefused() = runTest {
+        val store = InMemoryTranscriptStore()
+        val replaced = entity("job-1", createdAt = 1000L, text = "New words")
+        store.upsertTranscript(replaced)
+
+        assertFalse(store.saveSummary("job-1", "Old words", "S", "{}", null, "m", null))
+        assertFalse(store.saveTranslation("job-1", "Old words", "T", "en"))
+        assertFalse(store.saveSummary("gone", "Old words", "S", "{}", null, "m", null))
+
+        assertEquals(replaced, store.getTranscript("job-1"))
+        assertNull(store.getTranscript("gone"))
     }
 }

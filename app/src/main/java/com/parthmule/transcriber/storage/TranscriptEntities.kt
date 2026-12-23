@@ -29,6 +29,14 @@ data class TranscriptEntity(
     val errorMessage: String?,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
+    val summaryText: String? = null,
+    /** Key points and action items, in the format of `TranscriptSummaryParser.encodeLists`. */
+    val actionItemsJson: String? = null,
+    val suggestedTitle: String? = null,
+    val summaryModelId: String? = null,
+    val summaryCost: Double? = null,
+    val translatedText: String? = null,
+    val translatedLanguage: String? = null,
 )
 
 /**

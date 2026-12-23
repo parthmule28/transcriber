@@ -428,6 +428,66 @@ class TranscriptionCoordinatorTest {
         }
     }
 
+    /** Resumes a two-part job whose first part, "First part.", is saved and summarized. */
+    private suspend fun resumeSummarizedJob(
+        savedText: String = "First part.",
+        secondPart: suspend () -> ChunkTranscriptionResult,
+    ): TranscriptEntity {
+        val root = Files.createTempDirectory("coord_ai_").toFile()
+        try {
+            val audio = File(root, "source.audio").apply { writeText("audio") }
+            val store = InMemoryTranscriptStore()
+            store.upsertTranscript(
+                TranscriptEntity(
+                    id = "job-1", title = "Call", cachedAudioPath = audio.absolutePath, durationSeconds = 560.0,
+                    modelId = "m", status = JobStatus.PARTIAL.name, completedChunks = 1, totalChunks = 2,
+                    transcriptText = savedText, totalCost = null, errorMessage = null,
+                    createdAtMillis = 1L, updatedAtMillis = 1L,
+                    summaryText = "A call.", actionItemsJson = "{}", suggestedTitle = "T", summaryModelId = "c",
+                    summaryCost = 0.001, translatedText = "Translated", translatedLanguage = "en",
+                ),
+            )
+            store.saveChunk("job-1", 0, "First part.", 0.001)
+            return TranscriptionCoordinator(
+                store = store,
+                api = RecordingTranscriptionApi { secondPart() },
+                audioPreparer = FakeAudioPreparer(durationSeconds = 560.0),
+                tempRootDir = File(root, "chunks"),
+                delayFn = {},
+            ).runJob("job-1", "Call", audio, "key", "openai/whisper-large-v3-turbo")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedResume_keepsTheSummaryAndTranslation() = runTest {
+        val result = resumeSummarizedJob { throw OpenRouterException.NetworkFailure() }
+
+        assertEquals(JobStatus.PARTIAL.name, result.status)
+        assertEquals("First part.", result.transcriptText)
+        assertEquals("A call.", result.summaryText)
+        assertEquals("{}", result.actionItemsJson)
+        assertEquals("T", result.suggestedTitle)
+        assertEquals("c", result.summaryModelId)
+        assertEquals(0.001, result.summaryCost!!, 0.0)
+        assertEquals("Translated", result.translatedText)
+        assertEquals("en", result.translatedLanguage)
+    }
+
+    @Test
+    fun newText_dropsTheOldSummaryAndTranslation() = runTest {
+        val longer = resumeSummarizedJob { ChunkTranscriptionResult("Second part.", null, null) }
+        assertEquals("First part. Second part.", longer.transcriptText)
+        assertNull(longer.summaryText)
+        assertNull(longer.translatedText)
+
+        val editsReplaced = resumeSummarizedJob(savedText = "Edited part.") { throw OpenRouterException.NetworkFailure() }
+        assertEquals("First part.", editsReplaced.transcriptText)
+        assertNull(editsReplaced.summaryText)
+        assertNull(editsReplaced.translatedText)
+    }
+
     private suspend fun withImportedAudio(
         block: suspend (File, suspend (TranscriptStore, AudioSourcePreparer) -> TranscriptEntity) -> Unit,
     ) {
