@@ -43,11 +43,35 @@ object TranscriptExporter {
         val duration = transcript.durationSeconds.takeIf { it > 0.0 }?.let(::formatDuration)
         val model = CuratedSttModels.ALL.firstOrNull { it.id == transcript.modelId }?.displayName
             ?: transcript.modelId
+        val summary = TranscriptSummaryParser.fromStorage(
+            transcript.suggestedTitle, transcript.summaryText, transcript.actionItemsJson,
+        )
         val blocks = listOf(
             "# ${transcript.title}",
             listOfNotNull(date, duration, model).joinToString(" · "),
-        ) + splitIntoDisplayParagraphs(transcript.transcriptText)
+        ) + summary?.let(::summaryToMarkdown).orEmpty() + splitIntoDisplayParagraphs(transcript.transcriptText)
         return blocks.joinToString("\n\n", postfix = "\n")
+    }
+
+    /** The summary as plain text for the clipboard. */
+    fun summaryToText(summary: TranscriptSummaryContent): String {
+        fun section(heading: String, items: List<String>) =
+            if (items.isEmpty()) "" else items.joinToString("\n", prefix = "$heading\n") { "• $it" }
+        return listOf(
+            summary.overview,
+            section("Key points", summary.keyPoints),
+            section("Action items", summary.actionItems),
+        ).filter { it.isNotEmpty() }.joinToString("\n\n")
+    }
+
+    private fun summaryToMarkdown(summary: TranscriptSummaryContent): List<String> {
+        fun section(heading: String, items: List<String>) =
+            if (items.isEmpty()) emptyList() else listOf("### $heading", items.joinToString("\n") { "- $it" })
+        return listOf("## Summary") +
+            listOf(summary.overview).filter { it.isNotEmpty() } +
+            section("Key points", summary.keyPoints) +
+            section("Action items", summary.actionItems) +
+            "## Transcript"
     }
 
     /**

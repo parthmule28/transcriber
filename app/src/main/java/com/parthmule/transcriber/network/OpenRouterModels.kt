@@ -95,6 +95,11 @@ sealed class OpenRouterException(
         statusCode = statusCode,
     )
 
+    /** The model's answer was cut off or held nothing usable. */
+    class IncompleteAnswer : OpenRouterException(
+        userMessage = "The AI model did not give a complete answer. Try again, or choose another model in Settings.",
+    )
+
     /** Not from OpenRouter: this part of the recording could not be prepared for upload. */
     class UnreadableAudio : OpenRouterException(
         userMessage = "Part of this audio could not be read. Resume to try it again.",

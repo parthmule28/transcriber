@@ -44,9 +44,13 @@ import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
 import com.parthmule.transcriber.domain.LiveRecording
+import com.parthmule.transcriber.network.OpenRouterChatClient
 import com.parthmule.transcriber.network.OpenRouterClient
+import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.network.UpdateCheckResult
 import com.parthmule.transcriber.network.UpdateChecker
+import com.parthmule.transcriber.service.AiNotice
+import com.parthmule.transcriber.service.AiTask
 import com.parthmule.transcriber.service.AudioImport
 import com.parthmule.transcriber.service.ImportResult
 import com.parthmule.transcriber.service.RecordingService
@@ -61,6 +65,9 @@ import com.parthmule.transcriber.service.pruneOrphanedImports
 import com.parthmule.transcriber.service.recoverInterruptedJobs
 import com.parthmule.transcriber.service.recoverOrphanedRecordings
 import com.parthmule.transcriber.service.runRecovery
+import com.parthmule.transcriber.service.summarizeTranscript
+import com.parthmule.transcriber.service.transcriptAssistant
+import com.parthmule.transcriber.service.translateTranscript
 import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
@@ -115,6 +122,7 @@ class MainActivity : ComponentActivity() {
             cipher = AndroidKeystoreCipher(),
         )
         val openRouterClient = OpenRouterClient()
+        val chatClient = OpenRouterChatClient()
         val updateChecker = UpdateChecker()
         val transcriptStore = RoomTranscriptStore(
             TranscriptDatabase.getInstance(this).transcriptDao(),
@@ -183,7 +191,7 @@ class MainActivity : ComponentActivity() {
                         } else {
                             withContext(NonCancellable + Dispatchers.IO) {
                                 // Checked again: a job may have started while Undo was showing.
-                                deleteInactiveTranscripts(transcriptStore, ids)
+                                deleteInactiveTranscripts(transcriptStore, ids).forEach(transcriptAssistant::cancel)
                                 exportCache.clear()
                             }
                             pendingDeleteIds = pendingDeleteIds - idSet
@@ -222,6 +230,8 @@ class MainActivity : ComponentActivity() {
                 val activeImport by audioImporter.active.collectAsStateWithLifecycle()
                 val importProblem by audioImporter.problem.collectAsStateWithLifecycle()
                 val activeJob by TranscriptionServiceState.activeJob.collectAsStateWithLifecycle()
+                val aiTasks by transcriptAssistant.active.collectAsStateWithLifecycle()
+                val aiNotices by transcriptAssistant.notices.collectAsStateWithLifecycle()
                 val activeRecordingId by remember {
                     RecordingServiceState.activeRecording
                         .map { it?.recordingId }
@@ -508,6 +518,8 @@ class MainActivity : ComponentActivity() {
                                 transcript = loaded,
                                 isJobRunning = activeJob != null || activeImport != null,
                                 isThisJobActive = activeJob?.jobId == loaded.id,
+                                aiTask = aiTasks[loaded.id],
+                                aiNotice = aiNotices[loaded.id],
                                 draft = transcriptDraft,
                                 exportCache = exportCache,
                                 loadChunks = {
@@ -579,11 +591,31 @@ class MainActivity : ComponentActivity() {
                                     scope.launch {
                                         val deleted = withContext(Dispatchers.IO) {
                                             deleteInactiveTranscripts(transcriptStore, listOf(target.id))
+                                                .onEach(transcriptAssistant::cancel)
                                                 .also { exportCache.clear() }
                                         }
                                         if (deleted.isNotEmpty()) navigateTo(Screen.Home)
                                     }
                                 },
+                                onStartAi = { target, task ->
+                                    if (!hasApiKey || !zdrAcknowledged) {
+                                        navigateTo(Screen.Settings)
+                                    } else {
+                                        val modelId = apiKeyStore.selectedChatModelId()
+                                        transcriptAssistant.start(target.id, task) {
+                                            val apiKey = withContext(Dispatchers.IO) { apiKeyStore.loadKey() }
+                                            when {
+                                                apiKey == null -> AiNotice(task, false, OpenRouterException.InvalidKey().userMessage)
+                                                task == AiTask.SUMMARY ->
+                                                    summarizeTranscript(transcriptStore, chatClient, apiKey, modelId, target.id)
+                                                else ->
+                                                    translateTranscript(transcriptStore, chatClient, apiKey, modelId, target.id)
+                                            }
+                                        }
+                                    }
+                                },
+                                onCancelAi = { transcriptAssistant.cancel(loaded.id) },
+                                onAiNoticeShown = { transcriptAssistant.consumeNotice(loaded.id) },
                             )
                         }
                     }

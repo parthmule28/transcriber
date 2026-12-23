@@ -98,10 +98,10 @@ internal fun formatDuration(seconds: Double): String {
 }
 
 internal fun formatCost(cost: Double): String {
-    return if (cost >= 0.01) {
-        String.format(Locale.US, "$%.2f", cost)
-    } else {
-        String.format(Locale.US, "$%.4f", cost)
+    return when {
+        cost >= 0.01 -> String.format(Locale.US, "$%.2f", cost)
+        cost > 0.0 && cost < 0.00005 -> "under $0.0001"
+        else -> String.format(Locale.US, "$%.4f", cost)
     }
 }
 
