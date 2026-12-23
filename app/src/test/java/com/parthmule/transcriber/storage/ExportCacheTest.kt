@@ -5,6 +5,7 @@ import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,23 +20,41 @@ class ExportCacheTest {
     }
 
     @Test
-    fun write_createsDirectoryAndReplacesPreviousExport() {
-        cache.write("Call.txt", "a much longer first version", nowMillis = System.currentTimeMillis())
+    fun write_keepsTheFileNameAndText() {
         val file = cache.write("Call.txt", "नमस्ते", nowMillis = System.currentTimeMillis())
 
-        assertEquals(File(dir, "Call.txt"), file)
+        assertEquals("Call.txt", file.name)
         assertEquals("नमस्ते", file.readText(Charsets.UTF_8))
+        assertTrue("inside the FileProvider folder", file.startsWith(dir))
+    }
+
+    @Test
+    fun write_neverReplacesAnEarlierShareWithTheSameName() {
+        val now = System.currentTimeMillis()
+        val first = cache.write("Call.txt", "for Mom", now)
+        val second = cache.write("Call.txt", "for work", now)
+
+        assertNotEquals(first, second)
+        assertEquals("for Mom", first.readText())
+        assertEquals("for work", second.readText())
     }
 
     @Test
     fun write_removesExportsOlderThanAnHour() {
         val now = System.currentTimeMillis()
-        val old = cache.write("Old.txt", "old", now).apply { setLastModified(now - 61 * 60_000L) }
-        val recent = cache.write("Recent.txt", "recent", now).apply { setLastModified(now - 59 * 60_000L) }
+        val old = cache.write("Old.txt", "old", now)
+        val recent = cache.write("Recent.txt", "recent", now)
+        old.parentFile!!.setLastModified(now - 61 * 60_000L)
+        recent.parentFile!!.setLastModified(now - 59 * 60_000L)
+        val fromOlderVersion = File(dir, "Loose.txt").apply {
+            writeText("old")
+            setLastModified(now - 61 * 60_000L)
+        }
 
         cache.write("New.txt", "new", now)
 
-        assertFalse(old.exists())
+        assertFalse(old.parentFile!!.exists())
+        assertFalse(fromOlderVersion.exists())
         assertTrue(recent.exists())
     }
 
