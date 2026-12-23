@@ -20,11 +20,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -44,10 +44,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -55,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,17 +71,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parthmule.transcriber.data.CuratedSttModels
 import com.parthmule.transcriber.domain.LiveRecording
+import com.parthmule.transcriber.domain.SpeakerNames
 import com.parthmule.transcriber.domain.TranscriptAssembler
 import com.parthmule.transcriber.domain.TranscriptExporter
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import com.parthmule.transcriber.domain.TranscriptSummaryContent
 import com.parthmule.transcriber.domain.TranscriptSummaryParser
 import com.parthmule.transcriber.service.AiNotice
@@ -109,10 +116,13 @@ internal fun TranscriptDetailScreen(
     aiNotice: AiNotice?,
     draft: TranscriptDraft,
     exportCache: ExportCache,
+    /** Null until loaded, and empty for transcripts without timestamps. */
+    segments: List<TranscriptSegmentData>?,
     loadChunks: suspend () -> Map<Int, String>,
     onSaveText: suspend (String) -> Unit,
     onBack: () -> Unit,
     onRename: (TranscriptEntity, String) -> Unit,
+    onRenameSpeaker: (TranscriptEntity, String, String) -> Unit,
     onRetry: (TranscriptEntity) -> Unit,
     onRetranscribe: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
@@ -133,6 +143,7 @@ internal fun TranscriptDetailScreen(
     var shareOpen by remember { mutableStateOf(false) }
     var confirmResume by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
+    var renamingSpeaker by remember { mutableStateOf<String?>(null) }
     var renameDraft by remember { mutableStateOf(transcript.title) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -185,7 +196,7 @@ internal fun TranscriptDetailScreen(
                 val content = when (format) {
                     ExportFormat.PlainText -> TranscriptExporter.toPlainText(displayed)
                     ExportFormat.Markdown -> TranscriptExporter.toMarkdown(displayed)
-                    ExportFormat.Subtitles -> TranscriptExporter.toSrt(transcript, loadChunks())
+                    ExportFormat.Subtitles -> TranscriptExporter.toSrt(transcript, loadChunks(), segments.orEmpty())
                 }
                 val fileName = TranscriptExporter.fileName(transcript.title, format.extension)
                 try {
@@ -222,6 +233,8 @@ internal fun TranscriptDetailScreen(
         cachedAudioFile != null
     // An AI result only fits the text it was made from.
     val canChangeText = transcript.status != JobStatus.RUNNING.name && !isThisJobActive && aiTask == null
+    // A running job saves the names it started with.
+    val canRenameSpeakers = transcript.status != JobStatus.RUNNING.name && !isThisJobActive
     val hasLiveSegments = cachedAudioFile != null && LiveRecording.hasLiveSegments(
         audioFile = cachedAudioFile,
         completedChunks = transcript.completedChunks,
@@ -230,13 +243,18 @@ internal fun TranscriptDetailScreen(
     )
 
     val paragraphs by produceState(
-        initialValue = emptyList<String>(),
+        initialValue = emptyList<TimedParagraph>(),
         key1 = displayed.transcriptText,
+        key2 = segments,
+        key3 = isTranslationShown,
     ) {
+        // The segments are in the spoken language, so they cannot time the translation.
+        val timing = if (isTranslationShown) emptyList() else segments ?: return@produceState
         value = withContext(Dispatchers.Default) {
-            splitIntoDisplayParagraphs(displayed.transcriptText)
+            buildTimedParagraphs(displayed.transcriptText, timing)
         }
     }
+    val speakerNames = remember(transcript.speakerNamesJson) { SpeakerNames.decode(transcript.speakerNamesJson) }
 
     val wordCount by produceState(
         initialValue = 0,
@@ -272,7 +290,7 @@ internal fun TranscriptDetailScreen(
             return@produceState
         }
         value = withContext(Dispatchers.Default) {
-            val hits = findParagraphSearchHits(paragraphs, needle)
+            val hits = findParagraphSearchHits(paragraphs.map { it.text }, needle)
             val grouped = HashMap<Int, MutableList<Pair<Int, IntRange>>>()
             hits.forEachIndexed { hitIdx, hit ->
                 grouped.getOrPut(hit.paragraphIndex) { mutableListOf() }.add(hitIdx to hit.range)
@@ -322,6 +340,19 @@ internal fun TranscriptDetailScreen(
         return
     }
 
+    val player = cachedAudioFile?.let { rememberAudioPlayer(it, playbackMemory) }
+    val positionMs = player?.currentPositionMs?.collectAsStateWithLifecycle()
+    // Read only through derived state, so that a new position recomposes just the rows it changes.
+    val activeParagraph = remember(paragraphs, positionMs) {
+        derivedStateOf {
+            val position = positionMs?.value ?: 0
+            if (position > 0) activeParagraphIndex(paragraphs, position) else -1
+        }
+    }
+    val isPlayerScrolledAway by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 600 }
+    }
+
     LaunchedEffect(aiNotice) {
         if (aiNotice == null) return@LaunchedEffect
         if (aiNotice.succeeded) {
@@ -341,6 +372,14 @@ internal fun TranscriptDetailScreen(
             onExport = ::shareFile,
             onShareText = ::shareText,
             onDismiss = { shareOpen = false },
+        )
+    }
+
+    renamingSpeaker?.let { speakerId ->
+        RenameSpeakerDialog(
+            currentName = SpeakerNames.label(speakerId, speakerNames),
+            onRename = { name -> onRenameSpeaker(transcript, speakerId, name) },
+            onDismiss = { renamingSpeaker = null },
         )
     }
 
@@ -450,6 +489,16 @@ internal fun TranscriptDetailScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        floatingActionButton = {
+            if (player != null && player.isPlaying && isPlayerScrolledAway) {
+                SmallFloatingActionButton(
+                    onClick = player::togglePlayback,
+                    modifier = Modifier.semantics { contentDescription = "Pause" },
+                ) {
+                    PauseBarsIcon(color = LocalContentColor.current, modifier = Modifier.size(18.dp))
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -516,7 +565,7 @@ internal fun TranscriptDetailScreen(
                                         } else {
                                             paragraphOffset(
                                                 transcript.transcriptText,
-                                                paragraphs,
+                                                paragraphs.map { it.text },
                                                 listState.firstVisibleItemIndex - 1,
                                             )
                                         }
@@ -683,8 +732,8 @@ internal fun TranscriptDetailScreen(
                             }
                         }
 
-                        if (cachedAudioFile != null) {
-                            AudioPlayerCard(audioFile = cachedAudioFile, memory = playbackMemory)
+                        if (player != null) {
+                            AudioPlayerCard(player)
                         }
 
                         if (canRetry) {
@@ -784,58 +833,51 @@ internal fun TranscriptDetailScreen(
                         key = { index, _ -> "p-$index" },
                         contentType = { _, _ -> "paragraph" },
                     ) { index, paragraph ->
-                        val hitEntries = searchState.hitIndicesByParagraph[index]
-                        SelectionContainer {
-                            if (hitEntries.isNullOrEmpty()) {
-                                Text(
-                                    text = paragraph,
-                                    style = MaterialTheme.typography.bodyLarge.copy(
-                                        fontSize = fontSizeSp.sp,
-                                        lineHeight = (fontSizeSp * 1.6f).sp,
-                                    ),
-                                    color = colors.onBackground,
+                        val hitEntries = searchState.hitIndicesByParagraph[index].orEmpty()
+                        val highlighted = remember(paragraph.text, hitEntries, safeActiveHitIndex, colors) {
+                            buildAnnotatedString {
+                                append(paragraph.text)
+                                val normalStyle = SpanStyle(
+                                    background = colors.primaryContainer,
+                                    color = colors.onPrimaryContainer,
+                                    fontWeight = FontWeight.Medium,
                                 )
-                            } else {
-                                val highlighted = remember(
-                                    paragraph,
-                                    hitEntries,
-                                    safeActiveHitIndex,
-                                    colors.primary,
-                                    colors.onPrimary,
-                                    colors.primaryContainer,
-                                    colors.onPrimaryContainer,
-                                ) {
-                                    buildAnnotatedString {
-                                        append(paragraph)
-                                        val normalStyle = SpanStyle(
-                                            background = colors.primaryContainer,
-                                            color = colors.onPrimaryContainer,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        val activeStyle = SpanStyle(
-                                            background = colors.primary,
-                                            color = colors.onPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        for ((hitIdx, range) in hitEntries) {
-                                            addStyle(
-                                                if (hitIdx == safeActiveHitIndex) activeStyle else normalStyle,
-                                                range.first,
-                                                range.last + 1,
-                                            )
-                                        }
-                                    }
+                                val activeStyle = SpanStyle(
+                                    background = colors.primary,
+                                    color = colors.onPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                for ((hitIdx, range) in hitEntries) {
+                                    // Hits for the previous paragraphs can stay on screen for a moment.
+                                    if (range.last >= paragraph.text.length) continue
+                                    addStyle(
+                                        if (hitIdx == safeActiveHitIndex) activeStyle else normalStyle,
+                                        range.first,
+                                        range.last + 1,
+                                    )
                                 }
-                                Text(
-                                    text = highlighted,
-                                    style = MaterialTheme.typography.bodyLarge.copy(
-                                        fontSize = fontSizeSp.sp,
-                                        lineHeight = (fontSizeSp * 1.6f).sp,
-                                    ),
-                                    color = colors.onBackground,
-                                )
                             }
                         }
+                        val isActive by remember(activeParagraph, index) {
+                            derivedStateOf { activeParagraph.value == index }
+                        }
+                        TranscriptParagraph(
+                            text = highlighted,
+                            startSeconds = paragraph.startSeconds,
+                            speaker = paragraph.speakerId?.let { SpeakerNames.label(it, speakerNames) },
+                            isActive = isActive,
+                            fontSizeSp = fontSizeSp,
+                            onPlay = if (player != null && player.error == null && paragraph.startSeconds != null) {
+                                { player.playFrom((paragraph.startSeconds * 1000).toInt()) }
+                            } else {
+                                null
+                            },
+                            onRenameSpeaker = if (canRenameSpeakers && paragraph.speakerId != null) {
+                                { renamingSpeaker = paragraph.speakerId }
+                            } else {
+                                null
+                            },
+                        )
                     }
                 }
 

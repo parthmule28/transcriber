@@ -44,6 +44,7 @@ import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
 import com.parthmule.transcriber.domain.LiveRecording
+import com.parthmule.transcriber.domain.SpeakerNames
 import com.parthmule.transcriber.network.OpenRouterChatClient
 import com.parthmule.transcriber.network.OpenRouterClient
 import com.parthmule.transcriber.network.OpenRouterException
@@ -512,6 +513,9 @@ class MainActivity : ComponentActivity() {
                         val entity by remember(screen.jobId) {
                             transcriptStore.observeTranscript(screen.jobId)
                         }.collectAsStateWithLifecycle(initialValue = null)
+                        val segments by remember(screen.jobId) {
+                            transcriptStore.observeSegments(screen.jobId)
+                        }.collectAsStateWithLifecycle(initialValue = null)
                         val loaded = entity
                         if (loaded != null) {
                             TranscriptDetailScreen(
@@ -522,6 +526,7 @@ class MainActivity : ComponentActivity() {
                                 aiNotice = aiNotices[loaded.id],
                                 draft = transcriptDraft,
                                 exportCache = exportCache,
+                                segments = segments,
                                 loadChunks = {
                                     withContext(Dispatchers.IO) {
                                         transcriptStore.getCompletedChunks(loaded.id)
@@ -538,6 +543,16 @@ class MainActivity : ComponentActivity() {
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
                                             transcriptStore.renameTranscript(target.id, newTitle)
+                                        }
+                                    }
+                                },
+                                onRenameSpeaker = { target, speakerId, name ->
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            transcriptStore.saveSpeakerNames(
+                                                target.id,
+                                                SpeakerNames.rename(target.speakerNamesJson, speakerId, name),
+                                            )
                                         }
                                     }
                                 },

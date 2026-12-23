@@ -1,5 +1,12 @@
 package com.parthmule.transcriber.domain
 
+/** A transcribed part and its segments, timed from the start of the part. */
+data class ChunkSegmentsInput(
+    val chunk: AudioChunk,
+    val text: String,
+    val segments: List<TranscriptSegmentData>,
+)
+
 /**
  * Joins transcribed chunks in index order and removes repeated words caused by
  * chunk overlap boundaries.
@@ -7,6 +14,8 @@ package com.parthmule.transcriber.domain
 object TranscriptAssembler {
     private const val MIN_OVERLAP_WORDS = 2
     private const val MAX_OVERLAP_WORDS = 12
+    private const val OVERLAP_TOLERANCE_SECONDS = 0.5
+    private const val ROUNDING_SECONDS = 0.01
 
     fun assemble(chunks: Map<Int, String>): String {
         val ordered = chunks.entries
@@ -34,6 +43,68 @@ object TranscriptAssembler {
         }
 
         return mergedWords.joinToString(" ")
+    }
+
+    /**
+     * Joins the segments of all [parts], timed from the start of the recording. Words repeated in
+     * the overlap between parts are removed. A part without segments becomes a single one, so its
+     * text is not mistaken for that of the part before it.
+     */
+    fun assembleSegments(parts: List<ChunkSegmentsInput>): List<TranscriptSegmentData> {
+        val result = mutableListOf<TranscriptSegmentData>()
+        for ((chunk, text, segments) in parts.sortedBy { it.chunk.index }) {
+            val previousEnd = result.lastOrNull()?.endSeconds ?: 0.0
+            val previousWords = result.takeLast(MAX_OVERLAP_WORDS)
+                .flatMap { it.text.split(WHITESPACE) }
+                .takeLast(MAX_OVERLAP_WORDS)
+            val whole = TranscriptSegmentData(0.0, chunk.durationSeconds, text)
+            for (segment in segments.filter { it.text.isNotBlank() }.ifEmpty { listOf(whole) }) {
+                var start = chunk.startSeconds + segment.startSeconds.coerceIn(0.0, chunk.durationSeconds)
+                val end = chunk.startSeconds + segment.endSeconds.coerceIn(0.0, chunk.durationSeconds)
+                var words = segment.text.trim().split(WHITESPACE)
+                if (start < previousEnd - OVERLAP_TOLERANCE_SECONDS) {
+                    words = dropRepeated(previousWords, words)
+                    start = previousEnd
+                }
+                val remaining = words.joinToString(" ")
+                if (remaining.isBlank()) continue
+                start = start.coerceAtLeast(result.lastOrNull()?.startSeconds ?: 0.0)
+                result += TranscriptSegmentData(start, end.coerceAtLeast(start), remaining, segment.speakerId)
+            }
+        }
+        return result
+    }
+
+    private fun dropRepeated(previousWords: List<String>, words: List<String>): List<String> {
+        val normalized = words.map(::normalize)
+        val isRepeated = previousWords.map(::normalize).windowed(words.size).any { it == normalized }
+        return if (isRepeated) emptyList() else words.drop(findOverlapWordCount(previousWords, words))
+    }
+
+    /**
+     * Undoes [assembleSegments] for saved segments, giving each of the finished [chunks] its own,
+     * timed from its start again. Segments of other parts are left out, because those parts will
+     * be transcribed again.
+     */
+    fun splitByPart(
+        segments: List<TranscriptSegmentData>,
+        chunks: List<AudioChunk>,
+    ): Map<AudioChunk, List<TranscriptSegmentData>> {
+        val ordered = chunks.sortedBy { it.index }
+        // The first match, so that a segment in the overlap does not hide that the next part has none.
+        val byChunk = segments.groupBy { segment ->
+            ordered.firstOrNull {
+                it.startSeconds <= segment.startSeconds && segment.endSeconds <= it.endSeconds + ROUNDING_SECONDS
+            }
+        }
+        return ordered.associateWith { chunk ->
+            byChunk[chunk].orEmpty().map {
+                it.copy(
+                    startSeconds = it.startSeconds - chunk.startSeconds,
+                    endSeconds = it.endSeconds - chunk.startSeconds,
+                )
+            }
+        }
     }
 
     /** True if [transcriptText] has content that rebuilding from [chunks] would replace. */

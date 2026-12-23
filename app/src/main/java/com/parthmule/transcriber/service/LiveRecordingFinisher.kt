@@ -2,6 +2,7 @@ package com.parthmule.transcriber.service
 
 import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.domain.TranscriptAssembler
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
 import com.parthmule.transcriber.storage.TranscriptStore
@@ -17,6 +18,7 @@ internal data class LiveSegmentResults(
     /** Null when the cost of any segment is unknown. */
     val totalCost: Double?,
     val fatalError: String? = null,
+    val segments: List<TranscriptSegmentData> = emptyList(),
 )
 
 /**
@@ -74,6 +76,8 @@ internal suspend fun finishLiveRecording(
             updatedAtMillis = nowMillis(),
         ),
     )
+    // The transcript is already saved and works without times, so this failing must not lose it.
+    if (segments.segments.isNotEmpty()) runCatching { store.replaceSegments(session.id, segments.segments) }
     segmentDir.deleteRecursively()
     FinishedRecording(
         jobId = session.id,

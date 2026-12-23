@@ -19,9 +19,25 @@ internal val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+internal val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE transcripts ADD COLUMN speakerNamesJson TEXT")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS transcript_segments (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "jobId TEXT NOT NULL, segmentIndex INTEGER NOT NULL, startSeconds REAL NOT NULL, " +
+                "endSeconds REAL NOT NULL, speakerId TEXT, text TEXT NOT NULL, " +
+                "FOREIGN KEY(jobId) REFERENCES transcripts(id) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_transcript_segments_jobId_segmentIndex " +
+                "ON transcript_segments(jobId, segmentIndex)",
+        )
+    }
+}
+
 @Database(
-    entities = [TranscriptEntity::class, TranscriptChunkEntity::class],
-    version = 2,
+    entities = [TranscriptEntity::class, TranscriptChunkEntity::class, TranscriptSegmentEntity::class],
+    version = 3,
     exportSchema = false,
 )
 abstract class TranscriptDatabase : RoomDatabase() {
@@ -37,7 +53,7 @@ abstract class TranscriptDatabase : RoomDatabase() {
                     context.applicationContext,
                     TranscriptDatabase::class.java,
                     "transcriber.db",
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
         }
     }

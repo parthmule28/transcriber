@@ -49,7 +49,7 @@ class MigrationTest {
             "transcriptText" to "TEXT", "totalCost" to "REAL", "errorMessage" to "TEXT",
             "createdAtMillis" to "INTEGER", "updatedAtMillis" to "INTEGER",
         )
-        val added = sqlOf(MIGRATION_1_2).associate { sql ->
+        val added = (sqlOf(MIGRATION_1_2) + sqlOf(MIGRATION_2_3).filter { "ADD COLUMN" in it }).associate { sql ->
             sql.substringAfter("ADD COLUMN ").split(" ").let { (name, type) -> name to type }
         }
         val entity = TranscriptEntity::class.java.declaredFields
@@ -77,8 +77,26 @@ class MigrationTest {
             row,
             row.copy(
                 summaryText = null, actionItemsJson = null, suggestedTitle = null, summaryModelId = null,
-                summaryCost = null, translatedText = null, translatedLanguage = null,
+                summaryCost = null, translatedText = null, translatedLanguage = null, speakerNamesJson = null,
             ),
+        )
+    }
+
+    @Test
+    fun migration2To3_addsSegmentsAndSpeakerNames() {
+        assertEquals(2, MIGRATION_2_3.startVersion)
+        assertEquals(3, MIGRATION_2_3.endVersion)
+        assertEquals(
+            listOf(
+                "ALTER TABLE transcripts ADD COLUMN speakerNamesJson TEXT",
+                "CREATE TABLE IF NOT EXISTS transcript_segments (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "jobId TEXT NOT NULL, segmentIndex INTEGER NOT NULL, startSeconds REAL NOT NULL, " +
+                    "endSeconds REAL NOT NULL, speakerId TEXT, text TEXT NOT NULL, " +
+                    "FOREIGN KEY(jobId) REFERENCES transcripts(id) ON UPDATE NO ACTION ON DELETE CASCADE)",
+                "CREATE INDEX IF NOT EXISTS index_transcript_segments_jobId_segmentIndex " +
+                    "ON transcript_segments(jobId, segmentIndex)",
+            ),
+            sqlOf(MIGRATION_2_3),
         )
     }
 }

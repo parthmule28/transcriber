@@ -260,21 +260,46 @@ class TranscriptExporterTest {
         assertTrue(cues.single().start < cues.single().end)
     }
 
+    private val timed = listOf(
+        TranscriptSegmentData(0.0, 1.5, "Hello Mom."),
+        TranscriptSegmentData(1.5, 2.0, "How are you?"),
+        TranscriptSegmentData(2.0, 3.25, "Bye."),
+    )
+
     @Test
-    fun srt_prefersSuppliedSegments() {
-        val srt = TranscriptExporter.toSrt(
-            transcript("ignored"),
-            mapOf(0 to "ignored"),
-            segments = listOf(
-                TimedText(0.0, 1.5, " Hello\nMom. "),
-                TimedText(1.5, 2.0, "  "),
-                TimedText(2.0, 3.25, "Bye."),
-            ),
-        )
+    fun srt_usesTheTimesOfSegments() {
         assertEquals(
-            "1\n00:00:00,000 --> 00:00:01,500\nHello Mom.\n\n2\n00:00:02,000 --> 00:00:03,250\nBye.\n",
-            srt,
+            """
+            1
+            00:00:00,000 --> 00:00:01,500
+            Hello Mom.
+
+            2
+            00:00:01,500 --> 00:00:02,000
+            How are you?
+
+            3
+            00:00:02,000 --> 00:00:03,250
+            Bye.
+
+            """.trimIndent(),
+            TranscriptExporter.toSrt(transcript("Hello Mom. How are you?\nBye."), mapOf(0 to "ignored"), timed),
         )
+    }
+
+    @Test
+    fun srt_withSegments_keepsEdits() {
+        val cues = parse(TranscriptExporter.toSrt(transcript("Hello Mum! Bye. See you."), emptyMap(), timed))
+
+        assertEquals(listOf("Hello Mum!", "Bye. See you."), cues.map { it.text })
+        assertEquals(listOf(0L to 1500L, 2000L to 3250L), cues.map { it.start to it.end })
+    }
+
+    @Test
+    fun srt_segmentsThatOverlap_areShownOneAfterAnother() {
+        val overlapping = listOf(TranscriptSegmentData(0.0, 4.0, "Hello."), TranscriptSegmentData(3.0, 5.0, "Hi."))
+        val cues = parse(TranscriptExporter.toSrt(transcript("Hello. Hi."), emptyMap(), overlapping))
+        assertEquals(listOf(0L to 3000L, 3000L to 5000L), cues.map { it.start to it.end })
     }
 
     @Test

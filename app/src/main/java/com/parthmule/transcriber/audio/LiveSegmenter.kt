@@ -3,6 +3,9 @@ package com.parthmule.transcriber.audio
 import kotlin.math.abs
 import kotlin.math.sqrt
 
+/** A piece of speech and where it starts in everything recorded so far. */
+class LiveSegment(val startSample: Long, val samples: ShortArray)
+
 /**
  * Splits continuous 16 kHz mono PCM16 speech into near-live segments:
  * - Waits until at least [minSegmentMs] has accumulated before flushing on a natural pause
@@ -27,13 +30,14 @@ class LiveSegmenter(
 
     private var buffer = ShortArray(maxSegmentSamples + sampleRate)
     private var bufferedCount = 0
+    private var totalSamples = 0L
     private var consecutiveSilenceSamples = 0
 
-    fun feed(samples: ShortArray, count: Int = samples.size): List<ShortArray> {
+    fun feed(samples: ShortArray, count: Int = samples.size): List<LiveSegment> {
         val usable = count.coerceIn(0, samples.size)
         if (usable == 0) return emptyList()
 
-        val emitted = mutableListOf<ShortArray>()
+        val emitted = mutableListOf<LiveSegment>()
         var offset = 0
 
         while (offset < usable) {
@@ -50,11 +54,11 @@ class LiveSegmenter(
             offset += step
 
             if (bufferedCount >= minSegmentSamples && consecutiveSilenceSamples >= silenceFlushSamples) {
-                emitted += buffer.copyOf(bufferedCount)
+                emitted += bufferedSegment()
                 bufferedCount = 0
                 consecutiveSilenceSamples = 0
             } else if (bufferedCount >= maxSegmentSamples) {
-                emitted += buffer.copyOf(bufferedCount)
+                emitted += bufferedSegment()
                 val carry = overlapSamples.coerceAtMost(bufferedCount)
                 if (carry > 0) {
                     System.arraycopy(buffer, bufferedCount - carry, buffer, 0, carry)
@@ -67,10 +71,10 @@ class LiveSegmenter(
         return emitted
     }
 
-    fun flushRemaining(minTailMs: Long = DEFAULT_MIN_TAIL_MS): ShortArray? {
+    fun flushRemaining(minTailMs: Long = DEFAULT_MIN_TAIL_MS): LiveSegment? {
         val minTailSamples = msToSamples(minTailMs)
         val result = if (bufferedCount >= minTailSamples) {
-            buffer.copyOf(bufferedCount)
+            bufferedSegment()
         } else {
             null
         }
@@ -79,12 +83,15 @@ class LiveSegmenter(
         return result
     }
 
+    private fun bufferedSegment() = LiveSegment(totalSamples - bufferedCount, buffer.copyOf(bufferedCount))
+
     private fun appendSamples(samples: ShortArray, offset: Int, count: Int) {
         if (bufferedCount + count > buffer.size) {
             buffer = buffer.copyOf((bufferedCount + count).coerceAtLeast(buffer.size * 2))
         }
         System.arraycopy(samples, offset, buffer, bufferedCount, count)
         bufferedCount += count
+        totalSamples += count
     }
 
     private fun msToSamples(ms: Long): Int =

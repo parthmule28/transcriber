@@ -52,6 +52,8 @@ data class CuratedSttModel(
     val displayName: String,
     val priceHint: String,
     val supportsDiarization: Boolean,
+    /** Whether `response_format=verbose_json` gives timed segments. Checked live for every model. */
+    val supportsVerboseJson: Boolean = true,
 )
 
 /**

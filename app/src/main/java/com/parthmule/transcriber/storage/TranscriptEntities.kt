@@ -37,6 +37,8 @@ data class TranscriptEntity(
     val summaryCost: Double? = null,
     val translatedText: String? = null,
     val translatedLanguage: String? = null,
+    /** Names given to speaker labels, in the format of `SpeakerNames.encode`. */
+    val speakerNamesJson: String? = null,
 )
 
 /**
@@ -75,4 +77,27 @@ data class TranscriptChunkEntity(
     val chunkIndex: Int,
     val text: String,
     val cost: Double?,
+)
+
+/** A timed piece of the original transcription. The text people read and edit is on the transcript. */
+@Entity(
+    tableName = "transcript_segments",
+    foreignKeys = [
+        ForeignKey(
+            entity = TranscriptEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["jobId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("jobId", "segmentIndex")],
+)
+data class TranscriptSegmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val jobId: String,
+    val segmentIndex: Int,
+    val startSeconds: Double,
+    val endSeconds: Double,
+    val speakerId: String?,
+    val text: String,
 )

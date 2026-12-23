@@ -33,7 +33,7 @@ class LiveSegmenterTest {
         val emitted = segmenter.feed(silenceBlock(500))
 
         assertEquals(1, emitted.size)
-        assertEquals(8_500, emitted.first().size)
+        assertEquals(8_500, emitted.first().samples.size)
         // Because it flushed on a natural pause, no overlap should remain queued.
         assertNull(segmenter.flushRemaining(minTailMs = 100))
     }
@@ -51,14 +51,14 @@ class LiveSegmenterTest {
         val emitted = segmenter.feed(marker)
 
         assertEquals(1, emitted.size)
-        assertEquals(20_000, emitted.first().size)
+        assertEquals(20_000, emitted.first().samples.size)
 
         val tail = segmenter.flushRemaining(minTailMs = 500)
         assertNotNull(tail)
-        assertEquals(1_500, tail!!.size)
+        assertEquals(1_500, tail!!.samples.size)
         // Verify carried overlap matches exact trailing samples of segment 0.
         for (i in 0 until 1_500) {
-            assertEquals(marker[20_000 - 1_500 + i], tail[i])
+            assertEquals(marker[20_000 - 1_500 + i], tail.samples[i])
         }
     }
 
@@ -71,7 +71,27 @@ class LiveSegmenterTest {
         segmenter.feed(speechBlock(750))
         val tail = segmenter.flushRemaining(minTailMs = 500)
         assertNotNull(tail)
-        assertEquals(750, tail!!.size)
+        assertEquals(750, tail!!.samples.size)
+    }
+
+    @Test
+    fun segments_knowWhereTheyStartInTheRecording() {
+        val segmenter = LiveSegmenter(
+            sampleRate = 1_000, minSegmentMs = 8_000, maxSegmentMs = 20_000, silenceFlushMs = 450, overlapMs = 1_500,
+        )
+        val afterPause = segmenter.feed(speechBlock(8_000)) + segmenter.feed(silenceBlock(500))
+        val nonstop = segmenter.feed(speechBlock(45_000))
+        val tail = segmenter.flushRemaining()!!
+
+        assertEquals(listOf(0L), afterPause.map { it.startSample })
+        assertEquals(listOf(8_500L, 27_000L), nonstop.map { it.startSample })
+        assertEquals(45_500L, tail.startSample)
+        assertEquals("ends with the recording", 53_500L, tail.startSample + tail.samples.size)
+
+        segmenter.feed(speechBlock(300))
+        assertNull("too short to send", segmenter.flushRemaining())
+        segmenter.feed(speechBlock(1_000))
+        assertEquals(53_800L, segmenter.flushRemaining()!!.startSample)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.storage
 
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -140,5 +141,36 @@ class TranscriptStoreTest {
 
         assertEquals(replaced, store.getTranscript("job-1"))
         assertNull(store.getTranscript("gone"))
+    }
+
+    @Test
+    fun segments_areReplacedInOrderAndDeletedWithPartsOrTranscript() = runTest {
+        val store = InMemoryTranscriptStore()
+        store.upsertTranscript(entity("job-1", createdAt = 1000L))
+        val first = TranscriptSegmentData(0.0, 1.0, "Hello.", "0")
+        val second = TranscriptSegmentData(1.0, 2.0, "Hi.", null)
+        store.replaceSegments("job-1", listOf(second))
+        store.replaceSegments("job-1", listOf(first, second))
+        assertEquals(listOf(first, second), store.getSegments("job-1"))
+        assertEquals(listOf(first, second), store.observeSegments("job-1").first())
+        assertTrue(store.getSegments("job-2").isEmpty())
+
+        store.deleteChunks("job-1")
+        assertTrue(store.getSegments("job-1").isEmpty())
+
+        store.replaceSegments("job-1", listOf(first))
+        store.deleteTranscript("job-1")
+        assertTrue(store.getSegments("job-1").isEmpty())
+    }
+
+    @Test
+    fun saveSpeakerNames_changesNothingElse() = runTest {
+        val store = InMemoryTranscriptStore()
+        val original = entity("job-1", createdAt = 1000L, text = "Hello.")
+        store.upsertTranscript(original)
+        store.saveSpeakerNames("job-1", """{"0":"Asha"}""")
+        assertEquals(original.copy(speakerNamesJson = """{"0":"Asha"}"""), store.getTranscript("job-1"))
+        store.saveSpeakerNames("job-1", null)
+        assertEquals(original, store.getTranscript("job-1"))
     }
 }

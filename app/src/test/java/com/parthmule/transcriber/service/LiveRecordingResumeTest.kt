@@ -3,6 +3,7 @@ package com.parthmule.transcriber.service
 import com.parthmule.transcriber.audio.ExtractedChunk
 import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.domain.AudioChunk
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import com.parthmule.transcriber.network.ChunkTranscriptionResult
 import com.parthmule.transcriber.network.KeyStatus
 import com.parthmule.transcriber.network.OpenRouterException
@@ -264,5 +265,21 @@ class LiveRecordingResumeTest {
         const val DURATION = 1000.0 // planned as 4 parts
         const val MODEL = "openai/whisper-large-v3-turbo"
         const val LIVE_TEXT = "What was heard live."
+    }
+
+    @Test
+    fun liveSegments_stayUntilTheFirstFullPartReplacesThem() = runTest {
+        val live = listOf(TranscriptSegmentData(0.0, 9.0, "live"))
+        saveLiveRecording(done = 40, total = 50)
+        store.replaceSegments("live-1", live)
+
+        resume { throw OpenRouterException.NetworkFailure() }
+        assertEquals(live, store.getSegments("live-1"))
+
+        resume()
+        assertEquals(
+            listOf("Full part0.", "Full part1.", "Full part2.", "Full part3."),
+            store.getSegments("live-1").map { it.text },
+        )
     }
 }

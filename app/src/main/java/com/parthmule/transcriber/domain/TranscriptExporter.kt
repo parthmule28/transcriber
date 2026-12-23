@@ -11,12 +11,6 @@ import java.util.TimeZone
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-data class TimedText(
-    val startSeconds: Double,
-    val endSeconds: Double,
-    val text: String,
-)
-
 /** Formats a transcript as the content of a shareable file. */
 object TranscriptExporter {
     private val WHITESPACE = Regex("\\s+")
@@ -75,21 +69,28 @@ object TranscriptExporter {
     }
 
     /**
-     * Uses [segments] and their own text when available. Otherwise makes one cue per saved
-     * chunk, with the words taken from the transcript so that edits are kept.
+     * Makes one cue per segment, or per saved chunk when there are no segments. The words always
+     * come from the transcript, so that edits are kept.
      */
     fun toSrt(
         transcript: TranscriptEntity,
         chunks: Map<Int, String>,
-        segments: List<TimedText> = emptyList(),
-    ): String = segments.ifEmpty { cuesFromChunks(transcript, chunks) }
-        .map { it.copy(text = collapseWhitespace(it.text)) }
-        .filter { it.text.isNotEmpty() }
-        .mapIndexed { index, cue ->
-            val end = cue.endSeconds.coerceAtLeast(cue.startSeconds + 0.001)
-            "${index + 1}\n${formatSrtTimestamp(cue.startSeconds)} --> ${formatSrtTimestamp(end)}\n${cue.text}\n"
+        segments: List<TranscriptSegmentData> = emptyList(),
+    ): String {
+        val source = if (segments.isEmpty()) {
+            cuesFromChunks(transcript, chunks)
+        } else {
+            alignSegments(transcript.transcriptText, segments)
         }
-        .joinToString("\n")
+        val cues = source
+            .map { it.copy(text = collapseWhitespace(it.text)) }
+            .filter { it.text.isNotEmpty() }
+        return cues.mapIndexed { index, cue ->
+            val nextStart = cues.getOrNull(index + 1)?.startSeconds?.takeIf { it > cue.startSeconds }
+            val end = cue.endSeconds.coerceAtMost(nextStart ?: cue.endSeconds).coerceAtLeast(cue.startSeconds + 0.001)
+            "${index + 1}\n${formatSrtTimestamp(cue.startSeconds)} --> ${formatSrtTimestamp(end)}\n${cue.text}\n"
+        }.joinToString("\n")
+    }
 
     internal fun formatSrtTimestamp(seconds: Double): String {
         val totalMillis = (seconds * 1000).roundToLong().coerceAtLeast(0L)
@@ -119,11 +120,11 @@ object TranscriptExporter {
         return "${base.trim().ifEmpty { "transcript" }}.$extension"
     }
 
-    private fun cuesFromChunks(transcript: TranscriptEntity, chunks: Map<Int, String>): List<TimedText> {
+    private fun cuesFromChunks(transcript: TranscriptEntity, chunks: Map<Int, String>): List<TranscriptSegmentData> {
         val text = collapseWhitespace(transcript.transcriptText)
         val duration = transcript.durationSeconds.coerceAtLeast(1.0)
         val parts = chunks.toSortedMap().filterValues { it.isNotBlank() }.toList()
-        if (parts.isEmpty()) return listOf(TimedText(0.0, duration, text))
+        if (parts.isEmpty()) return listOf(TranscriptSegmentData(0.0, duration, text))
 
         // Characters each chunk added to the assembled text, after overlap removal.
         val lengths = parts.mapIndexed { i, (_, partText) ->
@@ -152,9 +153,9 @@ object TranscriptExporter {
         return parts.mapIndexed { i, (index, _) ->
             val cueText = text.substring(cuts[i], cuts[i + 1])
             if (plan != null) {
-                TimedText(plan[index].startSeconds, plan.getOrNull(index + 1)?.startSeconds ?: duration, cueText)
+                TranscriptSegmentData(plan[index].startSeconds, plan.getOrNull(index + 1)?.startSeconds ?: duration, cueText)
             } else {
-                TimedText(fractions[i] * duration, fractions[i + 1] * duration, cueText)
+                TranscriptSegmentData(fractions[i] * duration, fractions[i + 1] * duration, cueText)
             }
         }
     }

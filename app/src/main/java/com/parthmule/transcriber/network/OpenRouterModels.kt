@@ -1,5 +1,7 @@
 package com.parthmule.transcriber.network
 
+import com.parthmule.transcriber.domain.TranscriptSegmentData
+
 data class KeyStatus(
     val label: String?,
     val limitRemaining: Double?,
@@ -16,6 +18,8 @@ data class ChunkTranscriptionResult(
     val text: String,
     val usage: TranscriptionUsage?,
     val generationId: String?,
+    /** Empty when the provider gave no timestamps. Times start at the beginning of the chunk. */
+    val segments: List<TranscriptSegmentData> = emptyList(),
 )
 
 data class ChatMessagePayload(
