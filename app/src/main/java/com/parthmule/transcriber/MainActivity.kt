@@ -14,10 +14,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
@@ -80,6 +82,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             TranscriberTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
                 val scope = rememberCoroutineScope()
                 var currentScreen by remember { mutableStateOf<Screen>(Screen.Home) }
                 var hasApiKey by remember { mutableStateOf(apiKeyStore.hasStoredKeyCiphertext()) }
@@ -399,6 +405,7 @@ class MainActivity : ComponentActivity() {
                             currentScreen = Screen.Settings
                         },
                     )
+                }
                 }
             }
         }
