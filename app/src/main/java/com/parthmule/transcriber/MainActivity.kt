@@ -439,6 +439,27 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 },
+                                onRetranscribe = { target ->
+                                    if (!hasApiKey || !zdrAcknowledged) {
+                                        navigateTo(Screen.Settings)
+                                    } else {
+                                        val cachedFile = target.cachedAudioPath?.let(::File)
+                                        if (cachedFile != null && cachedFile.isFile) {
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    transcriptStore.deleteChunks(target.id)
+                                                }
+                                                TranscriptionService.start(
+                                                    context = this@MainActivity,
+                                                    jobId = target.id,
+                                                    title = target.title,
+                                                    audioFile = cachedFile,
+                                                )
+                                                navigateTo(Screen.Home)
+                                            }
+                                        }
+                                    }
+                                },
                                 onDelete = { target ->
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
