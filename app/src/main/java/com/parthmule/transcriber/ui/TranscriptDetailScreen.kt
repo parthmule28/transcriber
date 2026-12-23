@@ -69,11 +69,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.parthmule.transcriber.data.CuratedSttModels
 import com.parthmule.transcriber.domain.TranscriptAssembler
+import com.parthmule.transcriber.domain.TranscriptExporter
+import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
 import java.io.File
+import java.io.IOException
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +95,7 @@ fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
     draft: TranscriptDraft,
+    exportCache: ExportCache,
     loadChunks: suspend () -> Map<Int, String>,
     onSaveText: suspend (String) -> Unit,
     onBack: () -> Unit,
@@ -107,6 +112,7 @@ fun TranscriptDetailScreen(
 
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRetranscribe by remember { mutableStateOf(false) }
+    var shareOpen by remember { mutableStateOf(false) }
     var confirmResume by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf(transcript.title) }
@@ -123,7 +129,7 @@ fun TranscriptDetailScreen(
                 val saved = withContext(Dispatchers.IO) {
                     try {
                         context.contentResolver.openOutputStream(uri)?.use { stream ->
-                            stream.write(transcript.transcriptText.toByteArray(Charsets.UTF_8))
+                            stream.write(TranscriptExporter.toPlainText(transcript).toByteArray(Charsets.UTF_8))
                         } != null
                     } catch (_: Exception) {
                         false
@@ -133,6 +139,46 @@ fun TranscriptDetailScreen(
                     if (saved) "Transcript saved." else "Could not save transcript file.",
                 )
             }
+        }
+    }
+
+    fun shareText() {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, transcript.title)
+            putExtra(Intent.EXTRA_TEXT, transcript.transcriptText)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Share transcript"))
+    }
+
+    fun shareFile(format: ExportFormat) {
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                val content = when (format) {
+                    ExportFormat.PlainText -> TranscriptExporter.toPlainText(transcript)
+                    ExportFormat.Markdown -> TranscriptExporter.toMarkdown(transcript)
+                    ExportFormat.Subtitles -> TranscriptExporter.toSrt(transcript, loadChunks())
+                }
+                val fileName = TranscriptExporter.fileName(transcript.title, format.extension)
+                try {
+                    exportCache.write(fileName, content, System.currentTimeMillis())
+                } catch (_: IOException) {
+                    null
+                }
+            }
+            if (file == null) {
+                snackbarHostState.showSnackbar("Could not create the file.")
+                return@launch
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                // Messaging apps rarely accept Markdown or SubRip types; the extension carries the format.
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, transcript.title)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, "Share ${file.name}"))
         }
     }
 
@@ -216,6 +262,14 @@ fun TranscriptDetailScreen(
             onClose = draft::clear,
         )
         return
+    }
+
+    if (shareOpen) {
+        ExportSheet(
+            onExport = ::shareFile,
+            onShareText = ::shareText,
+            onDismiss = { shareOpen = false },
+        )
     }
 
     if (confirmResume) {
@@ -397,20 +451,13 @@ fun TranscriptDetailScreen(
                         Text("A+")
                     }
                     IconButton(
-                        onClick = {
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, transcript.title)
-                                putExtra(Intent.EXTRA_TEXT, transcript.transcriptText)
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, "Share transcript"))
-                        },
+                        onClick = { shareOpen = true },
                         enabled = transcript.transcriptText.isNotBlank(),
                     ) {
                         Icon(Icons.Filled.Share, contentDescription = "Share")
                     }
                     TextButton(
-                        onClick = { exportLauncher.launch(suggestTxtFilename(transcript.title)) },
+                        onClick = { exportLauncher.launch(TranscriptExporter.fileName(transcript.title, "txt")) },
                         enabled = transcript.transcriptText.isNotBlank(),
                     ) {
                         Text("Save .txt")
@@ -675,10 +722,4 @@ private fun buildMetadataSummary(
     }
     entity.totalCost?.let { parts += formatCost(it) }
     return parts.joinToString(" · ")
-}
-
-private fun suggestTxtFilename(title: String): String {
-    val withoutExtension = title.substringBeforeLast('.', missingDelimiterValue = title)
-    val sanitized = withoutExtension.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifEmpty { "transcript" }
-    return "$sanitized.txt"
 }

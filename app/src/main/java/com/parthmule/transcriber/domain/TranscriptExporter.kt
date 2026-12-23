@@ -1,0 +1,147 @@
+package com.parthmule.transcriber.domain
+
+import com.parthmule.transcriber.data.CuratedSttModels
+import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.ui.formatDuration
+import com.parthmule.transcriber.ui.splitIntoDisplayParagraphs
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.roundToLong
+
+data class TimedText(
+    val startSeconds: Double,
+    val endSeconds: Double,
+    val text: String,
+)
+
+/** Formats a transcript as the content of a shareable file. */
+object TranscriptExporter {
+    private val WHITESPACE = Regex("\\s+")
+    private val UNSAFE_FILENAME_CHARS = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+    private val FILE_EXTENSION = Regex("\\.[A-Za-z][A-Za-z0-9]{1,4}$")
+    private const val MAX_FILENAME_BYTES = 200
+    private const val MAX_SNAP_CHARS = 30
+
+    fun toPlainText(transcript: TranscriptEntity): String {
+        val text = transcript.transcriptText.trim()
+        return if (text.isEmpty()) "" else text + "\n"
+    }
+
+    fun toMarkdown(
+        transcript: TranscriptEntity,
+        locale: Locale = Locale.getDefault(),
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): String {
+        val date = SimpleDateFormat("MMM d, yyyy", locale)
+            .apply { this.timeZone = timeZone }
+            .format(Date(transcript.createdAtMillis))
+        val duration = transcript.durationSeconds.takeIf { it > 0.0 }?.let(::formatDuration)
+        val model = CuratedSttModels.ALL.firstOrNull { it.id == transcript.modelId }?.displayName
+            ?: transcript.modelId
+        val blocks = listOf(
+            "# ${transcript.title}",
+            listOfNotNull(date, duration, model).joinToString(" · "),
+        ) + splitIntoDisplayParagraphs(transcript.transcriptText)
+        return blocks.joinToString("\n\n", postfix = "\n")
+    }
+
+    /**
+     * Uses [segments] when available. Otherwise makes one cue per saved chunk, with
+     * the words taken from the transcript so that edits are kept.
+     */
+    fun toSrt(
+        transcript: TranscriptEntity,
+        chunks: Map<Int, String>,
+        segments: List<TimedText> = emptyList(),
+    ): String = segments.ifEmpty { cuesFromChunks(transcript, chunks) }
+        .map { it.copy(text = collapseWhitespace(it.text)) }
+        .filter { it.text.isNotEmpty() }
+        .mapIndexed { index, cue ->
+            val end = cue.endSeconds.coerceAtLeast(cue.startSeconds + 0.001)
+            "${index + 1}\n${formatSrtTimestamp(cue.startSeconds)} --> ${formatSrtTimestamp(end)}\n${cue.text}\n"
+        }
+        .joinToString("\n")
+
+    internal fun formatSrtTimestamp(seconds: Double): String {
+        val totalMillis = (seconds * 1000).roundToLong().coerceAtLeast(0L)
+        return String.format(
+            Locale.US,
+            "%02d:%02d:%02d,%03d",
+            totalMillis / 3_600_000,
+            totalMillis / 60_000 % 60,
+            totalMillis / 1000 % 60,
+            totalMillis % 1000,
+        )
+    }
+
+    fun fileName(title: String, extension: String): String {
+        val cleaned = title
+            .replace(FILE_EXTENSION, "")
+            .replace(UNSAFE_FILENAME_CHARS, "_")
+            .trim { it.isWhitespace() || it == '.' }
+        val base = StringBuilder()
+        var bytes = 0
+        for (codePoint in cleaned.codePoints()) {
+            val character = String(Character.toChars(codePoint))
+            bytes += character.toByteArray(Charsets.UTF_8).size
+            if (bytes > MAX_FILENAME_BYTES) break
+            base.append(character)
+        }
+        return "${base.trim().ifEmpty { "transcript" }}.$extension"
+    }
+
+    private fun cuesFromChunks(transcript: TranscriptEntity, chunks: Map<Int, String>): List<TimedText> {
+        val text = collapseWhitespace(transcript.transcriptText)
+        val duration = transcript.durationSeconds.coerceAtLeast(1.0)
+        val parts = chunks.toSortedMap().filterValues { it.isNotBlank() }.toList()
+        if (parts.isEmpty()) return listOf(TimedText(0.0, duration, text))
+
+        // Characters each chunk added to the assembled text, after overlap removal.
+        val lengths = parts.mapIndexed { i, (_, partText) ->
+            if (i == 0) {
+                TranscriptAssembler.assemble(mapOf(0 to partText)).length
+            } else {
+                val previous = parts[i - 1].second
+                TranscriptAssembler.assemble(mapOf(0 to previous, 1 to partText)).length -
+                    TranscriptAssembler.assemble(mapOf(0 to previous)).length
+            }.coerceAtLeast(0)
+        }
+        // Fraction of the text that ends with each chunk. Scaling by it absorbs edits.
+        val total = lengths.sum().toDouble()
+        val fractions = lengths.runningFold(0) { sum, length -> sum + length }.map { it / total }
+
+        // Live recordings save short segments, so their indices do not match the 5-minute plan.
+        val plan = ChunkPlanner.plan(duration).takeIf { plan ->
+            transcript.totalChunks == plan.size && parts.last().first < plan.size
+        }
+
+        var textStart = 0
+        return parts.mapIndexed { i, (index, _) ->
+            val textEnd = if (i == parts.lastIndex) {
+                text.length
+            } else {
+                snapToWordBoundary(text, (fractions[i + 1] * text.length).toInt()).coerceAtLeast(textStart)
+            }
+            val cueText = text.substring(textStart, textEnd)
+            textStart = textEnd
+            if (plan != null) {
+                TimedText(plan[index].startSeconds, plan.getOrNull(index + 1)?.startSeconds ?: duration, cueText)
+            } else {
+                TimedText(fractions[i] * duration, fractions[i + 1] * duration, cueText)
+            }
+        }
+    }
+
+    /** Moves [cut] to the nearest space, or leaves it for scripts written without spaces. */
+    private fun snapToWordBoundary(text: String, cut: Int): Int {
+        for (distance in 0..MAX_SNAP_CHARS) {
+            if (text.getOrNull(cut + distance) == ' ') return cut + distance
+            if (text.getOrNull(cut - distance) == ' ') return cut - distance
+        }
+        return if (text.getOrNull(cut)?.isLowSurrogate() == true) cut + 1 else cut
+    }
+
+    private fun collapseWhitespace(text: String): String = text.trim().replace(WHITESPACE, " ")
+}

@@ -47,6 +47,7 @@ import com.parthmule.transcriber.service.RecordingService
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
+import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
@@ -92,6 +93,8 @@ class MainActivity : ComponentActivity() {
         val transcriptStore = RoomTranscriptStore(
             TranscriptDatabase.getInstance(this).transcriptDao(),
         )
+
+        val exportCache = ExportCache(File(cacheDir, "exports"))
 
         setContent {
             TranscriberTheme {
@@ -155,6 +158,7 @@ class MainActivity : ComponentActivity() {
                             withContext(NonCancellable + Dispatchers.IO) {
                                 val paths = transcriptStore.deleteTranscripts(ids)
                                 paths.forEach { File(it).delete() }
+                                exportCache.clear()
                             }
                             pendingDeleteIds = pendingDeleteIds - idSet
                         }
@@ -447,6 +451,7 @@ class MainActivity : ComponentActivity() {
                                 transcript = loaded,
                                 isJobRunning = activeJob != null,
                                 draft = transcriptDraft,
+                                exportCache = exportCache,
                                 loadChunks = {
                                     withContext(Dispatchers.IO) {
                                         transcriptStore.getCompletedChunks(loaded.id)
@@ -510,6 +515,7 @@ class MainActivity : ComponentActivity() {
                                                 File(path).delete()
                                             }
                                             transcriptStore.deleteTranscript(target.id)
+                                            exportCache.clear()
                                         }
                                         navigateTo(Screen.Home)
                                     }
