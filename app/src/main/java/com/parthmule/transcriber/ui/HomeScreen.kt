@@ -64,8 +64,10 @@ fun HomeScreen(
     zdrAcknowledged: Boolean,
     activeJob: ActiveJobState?,
     transcripts: List<TranscriptSummary>,
+    searchQuery: String,
     isStartingJob: Boolean,
     statusError: String?,
+    onSearchQueryChange: (String) -> Unit,
     onAudioSelected: (Uri) -> Unit,
     onClearSelectedAudio: () -> Unit,
     onStartTranscription: (Uri, String) -> Unit,
@@ -78,24 +80,13 @@ fun HomeScreen(
     val readyToTranscribe = hasApiKey && zdrAcknowledged
 
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     val visibleTranscripts = remember(transcripts, activeJob?.jobId) {
         val activeId = activeJob?.jobId
         if (activeId == null) transcripts else transcripts.filterNot { it.id == activeId }
     }
-    val canSearch = visibleTranscripts.size >= 3
-    val filteredTranscripts = remember(visibleTranscripts, searchQuery, searchOpen, canSearch) {
-        val query = if (canSearch && searchOpen) searchQuery.trim() else ""
-        if (query.isEmpty()) {
-            visibleTranscripts
-        } else {
-            visibleTranscripts.filter { item ->
-                item.title.contains(query, ignoreCase = true) ||
-                    item.previewText.contains(query, ignoreCase = true)
-            }
-        }
-    }
+    val canSearch = transcripts.isNotEmpty() || searchQuery.isNotBlank()
+    val filteredTranscripts = visibleTranscripts
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -122,7 +113,7 @@ fun HomeScreen(
                             onClick = {
                                 if (searchOpen) {
                                     searchOpen = false
-                                    searchQuery = ""
+                                    onSearchQueryChange("")
                                 } else {
                                     searchOpen = true
                                 }
@@ -154,35 +145,39 @@ fun HomeScreen(
             }
         },
     ) { innerPadding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (canSearch && searchOpen) {
-                item(key = "search") {
-                    AnimatedVisibility(visible = true) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Search recordings") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(28.dp),
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Clear")
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
+            AnimatedVisibility(visible = searchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    placeholder = { Text("Search titles or transcript text") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(28.dp),
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear")
+                            }
+                        }
+                    },
+                )
             }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
 
             if (!readyToTranscribe) {
                 item(key = "setup") {
@@ -368,23 +363,7 @@ fun HomeScreen(
                 }
             }
 
-            if (visibleTranscripts.isEmpty() && activeJob == null) {
-                item(key = "empty") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 72.dp, horizontal = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "No transcripts yet.\nTap Import audio or share a recording from Voice Recorder or WhatsApp.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            } else if (filteredTranscripts.isEmpty() && visibleTranscripts.isNotEmpty()) {
+            if (visibleTranscripts.isEmpty() && searchQuery.isNotBlank()) {
                 item(key = "no-results") {
                     Box(
                         modifier = Modifier
@@ -394,6 +373,22 @@ fun HomeScreen(
                     ) {
                         Text(
                             text = "No matching recordings",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            } else if (visibleTranscripts.isEmpty() && activeJob == null) {
+                item(key = "empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 72.dp, horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "No transcripts yet.\nTap Import audio or share a recording from Voice Recorder or WhatsApp.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -414,6 +409,7 @@ fun HomeScreen(
             }
 
             item(key = "fab-spacer") { Spacer(modifier = Modifier.height(88.dp)) }
+        }
         }
     }
 }

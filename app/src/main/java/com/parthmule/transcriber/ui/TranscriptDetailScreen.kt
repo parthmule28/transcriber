@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,12 +17,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -42,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
@@ -69,8 +76,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class ReaderSearchState(
-    val matchCount: Int = 0,
-    val rangesByParagraph: Map<Int, List<IntRange>> = emptyMap(),
+    val hits: List<ParagraphSearchHit> = emptyList(),
+    val hitIndicesByParagraph: Map<Int, List<Pair<Int, IntRange>>> = emptyMap(),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,15 +86,21 @@ fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
     onBack: () -> Unit,
+    onRename: (TranscriptEntity, String) -> Unit,
     onRetry: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+
     var confirmDelete by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf(transcript.title) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var activeHitIndex by rememberSaveable(searchQuery) { mutableIntStateOf(0) }
     var fontSizeSp by rememberSaveable { mutableIntStateOf(17) }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -149,20 +162,63 @@ fun TranscriptDetailScreen(
             return@produceState
         }
         value = withContext(Dispatchers.Default) {
-            var totalMatches = 0
-            val byParagraph = HashMap<Int, List<IntRange>>()
-            for (i in paragraphs.indices) {
-                val ranges = findSearchMatchRanges(paragraphs[i], needle)
-                if (ranges.isNotEmpty()) {
-                    byParagraph[i] = ranges
-                    totalMatches += ranges.size
-                }
+            val hits = findParagraphSearchHits(paragraphs, needle)
+            val grouped = HashMap<Int, MutableList<Pair<Int, IntRange>>>()
+            hits.forEachIndexed { hitIdx, hit ->
+                grouped.getOrPut(hit.paragraphIndex) { mutableListOf() }.add(hitIdx to hit.range)
             }
-            ReaderSearchState(matchCount = totalMatches, rangesByParagraph = byParagraph)
+            ReaderSearchState(hits = hits, hitIndicesByParagraph = grouped)
+        }
+    }
+
+    val safeActiveHitIndex = if (searchState.hits.isEmpty()) {
+        0
+    } else {
+        activeHitIndex.coerceIn(0, searchState.hits.lastIndex)
+    }
+
+    LaunchedEffect(searchState.hits, safeActiveHitIndex, searchOpen) {
+        if (searchOpen && searchState.hits.isNotEmpty()) {
+            val hit = searchState.hits[safeActiveHitIndex]
+            // LazyColumn item 0 is the metadata header; paragraphs start at index 1.
+            listState.animateScrollToItem(index = hit.paragraphIndex + 1)
         }
     }
 
     val colors = MaterialTheme.colorScheme
+
+    if (renameOpen) {
+        val trimmedDraft = renameDraft.trim()
+        AlertDialog(
+            onDismissRequest = { renameOpen = false },
+            title = { Text("Rename transcript") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    placeholder = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        renameOpen = false
+                        onRename(transcript, trimmedDraft)
+                    },
+                    enabled = trimmedDraft.isNotEmpty(),
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameOpen = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     if (confirmDelete) {
         AlertDialog(
@@ -207,6 +263,17 @@ fun TranscriptDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            renameDraft = transcript.title
+                            renameOpen = true
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Rename",
+                        )
+                    }
                     if (transcript.transcriptText.isNotBlank()) {
                         IconButton(
                             onClick = {
@@ -285,148 +352,191 @@ fun TranscriptDetailScreen(
             )
         },
     ) { innerPadding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (searchOpen) {
-                item(key = "search") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Find in transcript") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(28.dp),
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Clear")
+            AnimatedVisibility(visible = searchOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Find in transcript") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear")
+                                }
+                            }
+                        },
+                    )
+                    if (searchQuery.isNotBlank()) {
+                        val hitCount = searchState.hits.size
+                        Text(
+                            text = if (hitCount == 0) "0/0" else "${safeActiveHitIndex + 1}/$hitCount",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        IconButton(
+                            onClick = {
+                                if (hitCount > 0) {
+                                    activeHitIndex = if (safeActiveHitIndex == 0) {
+                                        hitCount - 1
+                                    } else {
+                                        safeActiveHitIndex - 1
                                     }
                                 }
                             },
+                            enabled = hitCount > 0,
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match")
+                        }
+                        IconButton(
+                            onClick = {
+                                if (hitCount > 0) {
+                                    activeHitIndex = (safeActiveHitIndex + 1) % hitCount
+                                }
+                            },
+                            enabled = hitCount > 0,
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match")
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                item(key = "meta") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = buildMetadataSummary(transcript, modelDisplayName, wordCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
                         )
-                        if (searchQuery.isNotBlank()) {
-                            val matchLabel = when (searchState.matchCount) {
-                                0 -> "No matches"
-                                1 -> "1 match"
-                                else -> "${searchState.matchCount} matches"
-                            }
-                            Text(
-                                text = matchLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
-                        }
-                    }
-                }
-            }
 
-            item(key = "meta") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = buildMetadataSummary(transcript, modelDisplayName, wordCount),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-
-                    if (transcript.errorMessage != null) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = colors.errorContainer),
-                        ) {
-                            Text(
-                                text = transcript.errorMessage,
-                                modifier = Modifier.padding(14.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onErrorContainer,
-                            )
-                        }
-                    }
-
-                    if (canRetry) {
-                        Button(
-                            onClick = { onRetry(transcript) },
-                            enabled = !isJobRunning,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (transcript.completedChunks > 0) {
-                                    "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
-                                } else {
-                                    "Retry Transcription"
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (transcript.transcriptText.isBlank()) {
-                item(key = "empty") {
-                    Text(
-                        text = "No transcript text yet.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-            } else {
-                itemsIndexed(
-                    items = paragraphs,
-                    key = { index, _ -> "p-$index" },
-                    contentType = { _, _ -> "paragraph" },
-                ) { index, paragraph ->
-                    val ranges = searchState.rangesByParagraph[index]
-                    SelectionContainer {
-                        if (ranges.isNullOrEmpty()) {
-                            Text(
-                                text = paragraph,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = fontSizeSp.sp,
-                                    lineHeight = (fontSizeSp * 1.6f).sp,
-                                ),
-                                color = colors.onBackground,
-                            )
-                        } else {
-                            val highlighted = remember(
-                                paragraph,
-                                ranges,
-                                colors.primaryContainer,
-                                colors.onPrimaryContainer,
+                        if (transcript.errorMessage != null) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = colors.errorContainer),
                             ) {
-                                buildAnnotatedString {
-                                    append(paragraph)
-                                    val style = SpanStyle(
-                                        background = colors.primaryContainer,
-                                        color = colors.onPrimaryContainer,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    for (range in ranges) {
-                                        addStyle(style, range.first, range.last + 1)
+                                Text(
+                                    text = transcript.errorMessage,
+                                    modifier = Modifier.padding(14.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onErrorContainer,
+                                )
+                            }
+                        }
+
+                        if (canRetry) {
+                            Button(
+                                onClick = { onRetry(transcript) },
+                                enabled = !isJobRunning,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (transcript.completedChunks > 0) {
+                                        "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
+                                    } else {
+                                        "Retry Transcription"
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (transcript.transcriptText.isBlank()) {
+                    item(key = "empty") {
+                        Text(
+                            text = "No transcript text yet.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    itemsIndexed(
+                        items = paragraphs,
+                        key = { index, _ -> "p-$index" },
+                        contentType = { _, _ -> "paragraph" },
+                    ) { index, paragraph ->
+                        val hitEntries = searchState.hitIndicesByParagraph[index]
+                        SelectionContainer {
+                            if (hitEntries.isNullOrEmpty()) {
+                                Text(
+                                    text = paragraph,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp * 1.6f).sp,
+                                    ),
+                                    color = colors.onBackground,
+                                )
+                            } else {
+                                val highlighted = remember(
+                                    paragraph,
+                                    hitEntries,
+                                    safeActiveHitIndex,
+                                    colors.primary,
+                                    colors.onPrimary,
+                                    colors.primaryContainer,
+                                    colors.onPrimaryContainer,
+                                ) {
+                                    buildAnnotatedString {
+                                        append(paragraph)
+                                        val normalStyle = SpanStyle(
+                                            background = colors.primaryContainer,
+                                            color = colors.onPrimaryContainer,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        val activeStyle = SpanStyle(
+                                            background = colors.primary,
+                                            color = colors.onPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        for ((hitIdx, range) in hitEntries) {
+                                            addStyle(
+                                                if (hitIdx == safeActiveHitIndex) activeStyle else normalStyle,
+                                                range.first,
+                                                range.last + 1,
+                                            )
+                                        }
                                     }
                                 }
+                                Text(
+                                    text = highlighted,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = fontSizeSp.sp,
+                                        lineHeight = (fontSizeSp * 1.6f).sp,
+                                    ),
+                                    color = colors.onBackground,
+                                )
                             }
-                            Text(
-                                text = highlighted,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = fontSizeSp.sp,
-                                    lineHeight = (fontSizeSp * 1.6f).sp,
-                                ),
-                                color = colors.onBackground,
-                            )
                         }
                     }
                 }
-            }
 
-            item(key = "bottom-space") { Spacer(modifier = Modifier.height(16.dp)) }
+                item(key = "bottom-space") { Spacer(modifier = Modifier.height(16.dp)) }
+            }
         }
     }
 }

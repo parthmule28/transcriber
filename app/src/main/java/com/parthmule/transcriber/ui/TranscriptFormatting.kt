@@ -128,6 +128,27 @@ internal fun formatRelativeDate(
     return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(epochMillis))
 }
 
+internal data class ParagraphSearchHit(
+    val paragraphIndex: Int,
+    val range: IntRange,
+)
+
+internal fun findParagraphSearchHits(
+    paragraphs: List<String>,
+    query: String,
+): List<ParagraphSearchHit> {
+    val needle = query.trim()
+    if (needle.isEmpty() || paragraphs.isEmpty()) return emptyList()
+    val hits = mutableListOf<ParagraphSearchHit>()
+    for (index in paragraphs.indices) {
+        val ranges = findSearchMatchRanges(paragraphs[index], needle)
+        for (range in ranges) {
+            hits += ParagraphSearchHit(paragraphIndex = index, range = range)
+        }
+    }
+    return hits
+}
+
 internal fun findSearchMatchRanges(
     text: String,
     query: String,

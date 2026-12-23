@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
@@ -72,9 +73,15 @@ class MainActivity : ComponentActivity() {
                 var zdrAcknowledged by remember { mutableStateOf(apiKeyStore.isZdrAcknowledged()) }
                 var isStartingJob by remember { mutableStateOf(false) }
                 var statusError by remember { mutableStateOf<String?>(null) }
+                var homeSearchQuery by rememberSaveable { mutableStateOf("") }
 
-                val transcripts: List<TranscriptSummary> by transcriptStore.observeSummaries()
-                    .collectAsState(initial = emptyList())
+                val transcripts: List<TranscriptSummary> by remember(homeSearchQuery) {
+                    if (homeSearchQuery.isBlank()) {
+                        transcriptStore.observeSummaries()
+                    } else {
+                        transcriptStore.searchSummaries(homeSearchQuery)
+                    }
+                }.collectAsState(initial = emptyList())
                 val activeJob by TranscriptionServiceState.activeJob.collectAsState()
 
                 LaunchedEffect(Unit) {
@@ -152,6 +159,13 @@ class MainActivity : ComponentActivity() {
                                 transcript = loaded,
                                 isJobRunning = activeJob != null,
                                 onBack = { currentScreen = Screen.Home },
+                                onRename = { target, newTitle ->
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            transcriptStore.renameTranscript(target.id, newTitle)
+                                        }
+                                    }
+                                },
                                 onRetry = { target ->
                                     val cachedFile = target.cachedAudioPath?.let(::File)
                                     if (cachedFile != null && cachedFile.isFile) {
@@ -185,8 +199,10 @@ class MainActivity : ComponentActivity() {
                         zdrAcknowledged = zdrAcknowledged,
                         activeJob = activeJob,
                         transcripts = transcripts,
+                        searchQuery = homeSearchQuery,
                         isStartingJob = isStartingJob,
                         statusError = statusError,
+                        onSearchQueryChange = { homeSearchQuery = it },
                         onAudioSelected = { uri ->
                             statusError = null
                             selectedAudioUri.value = uri

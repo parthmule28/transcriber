@@ -7,22 +7,28 @@ interface TranscriptStore {
     fun observeTranscripts(): Flow<List<TranscriptEntity>>
     fun observeSummaries(): Flow<List<TranscriptSummary>> =
         observeTranscripts().map { list ->
-            list.map { entity ->
-                TranscriptSummary(
-                    id = entity.id,
-                    title = entity.title,
-                    durationSeconds = entity.durationSeconds,
-                    modelId = entity.modelId,
-                    status = entity.status,
-                    completedChunks = entity.completedChunks,
-                    totalChunks = entity.totalChunks,
-                    previewText = entity.transcriptText.take(200),
-                    totalCost = entity.totalCost,
-                    createdAtMillis = entity.createdAtMillis,
-                    updatedAtMillis = entity.updatedAtMillis,
-                )
-            }
+            list.map { entity -> entity.toSummary() }
         }
+    fun searchSummaries(query: String): Flow<List<TranscriptSummary>> {
+        val needle = query.trim()
+        if (needle.isEmpty()) return observeSummaries()
+        return observeTranscripts().map { list ->
+            list.filter { entity ->
+                entity.title.contains(needle, ignoreCase = true) ||
+                    entity.transcriptText.contains(needle, ignoreCase = true)
+            }.map { it.toSummary() }
+        }
+    }
+    suspend fun renameTranscript(
+        id: String,
+        newTitle: String,
+        updatedAtMillis: Long = System.currentTimeMillis(),
+    ) {
+        val trimmed = newTitle.trim()
+        require(trimmed.isNotEmpty()) { "Title must not be blank." }
+        val existing = getTranscript(id) ?: return
+        upsertTranscript(existing.copy(title = trimmed, updatedAtMillis = updatedAtMillis))
+    }
     fun observeTranscript(id: String): Flow<TranscriptEntity?>
     suspend fun getTranscript(id: String): TranscriptEntity?
     suspend fun upsertTranscript(entity: TranscriptEntity)
@@ -37,6 +43,22 @@ class RoomTranscriptStore(
     override fun observeTranscripts(): Flow<List<TranscriptEntity>> = dao.observeAll()
 
     override fun observeSummaries(): Flow<List<TranscriptSummary>> = dao.observeSummaries()
+
+    override fun searchSummaries(query: String): Flow<List<TranscriptSummary>> {
+        val needle = query.trim()
+        if (needle.isEmpty()) return dao.observeSummaries()
+        val escaped = needle
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        return dao.searchSummaries(escaped)
+    }
+
+    override suspend fun renameTranscript(id: String, newTitle: String, updatedAtMillis: Long) {
+        val trimmed = newTitle.trim()
+        require(trimmed.isNotEmpty()) { "Title must not be blank." }
+        dao.updateTitle(id, trimmed, updatedAtMillis)
+    }
 
     override fun observeTranscript(id: String): Flow<TranscriptEntity?> = dao.observeById(id)
 
@@ -60,3 +82,17 @@ class RoomTranscriptStore(
         )
     }
 }
+
+private fun TranscriptEntity.toSummary(): TranscriptSummary = TranscriptSummary(
+    id = id,
+    title = title,
+    durationSeconds = durationSeconds,
+    modelId = modelId,
+    status = status,
+    completedChunks = completedChunks,
+    totalChunks = totalChunks,
+    previewText = transcriptText.take(200),
+    totalCost = totalCost,
+    createdAtMillis = createdAtMillis,
+    updatedAtMillis = updatedAtMillis,
+)

@@ -21,6 +21,22 @@ interface TranscriptDao {
     )
     fun observeSummaries(): Flow<List<TranscriptSummary>>
 
+    @Query(
+        """
+        SELECT id, title, durationSeconds, modelId, status, completedChunks, totalChunks,
+               substr(transcriptText, 1, 200) AS previewText,
+               totalCost, createdAtMillis, updatedAtMillis
+        FROM transcripts
+        WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR transcriptText LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+        ORDER BY createdAtMillis DESC
+        """,
+    )
+    fun searchSummaries(escapedQuery: String): Flow<List<TranscriptSummary>>
+
+    @Query("UPDATE transcripts SET title = :title, updatedAtMillis = :updatedAtMillis WHERE id = :id")
+    suspend fun updateTitle(id: String, title: String, updatedAtMillis: Long)
+
     @Query("SELECT * FROM transcripts WHERE id = :id LIMIT 1")
     fun observeById(id: String): Flow<TranscriptEntity?>
 

@@ -1,9 +1,14 @@
 package com.parthmule.transcriber.ui
 
+import com.parthmule.transcriber.storage.InMemoryTranscriptStore
+import com.parthmule.transcriber.storage.JobStatus
+import com.parthmule.transcriber.storage.TranscriptEntity
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -116,5 +121,62 @@ class TranscriptFormattingTest {
 
         val nonOverlapping = findSearchMatchRanges("aaaa", "aa")
         assertEquals(listOf(0..1, 2..3), nonOverlapping)
+    }
+
+    @Test
+    fun findParagraphSearchHits_flattensMatchesAcrossParagraphsInOrder() {
+        val paragraphs = listOf(
+            "Opening notes from Monday.",
+            "Nothing relevant here.",
+            "Follow up with Mom about Monday plans and monday groceries.",
+        )
+        assertTrue(findParagraphSearchHits(paragraphs, "   ").isEmpty())
+
+        val hits = findParagraphSearchHits(paragraphs, "monday")
+        assertEquals(
+            listOf(
+                ParagraphSearchHit(0, 19..24),
+                ParagraphSearchHit(2, 25..30),
+                ParagraphSearchHit(2, 42..47),
+            ),
+            hits,
+        )
+    }
+
+    @Test
+    fun storeSearchAndRename_matchesFullTextBeyondPreviewAndUpdatesTitle() = runTest {
+        val store = InMemoryTranscriptStore()
+        val deepText = "Intro ".repeat(60) + "uniqueKeywordDeepInside"
+        assertTrue(deepText.length > 200)
+
+        store.upsertTranscript(
+            TranscriptEntity(
+                id = "job-1",
+                title = "Recording 001",
+                cachedAudioPath = null,
+                durationSeconds = 120.0,
+                modelId = "openai/whisper-large-v3-turbo",
+                status = JobStatus.COMPLETED.name,
+                completedChunks = 1,
+                totalChunks = 1,
+                transcriptText = deepText,
+                totalCost = 0.001,
+                errorMessage = null,
+                createdAtMillis = 1_000L,
+                updatedAtMillis = 1_000L,
+            ),
+        )
+
+        val deepMatches = store.searchSummaries("uniquekeyworddeepinside").first()
+        assertEquals(1, deepMatches.size)
+        assertEquals("job-1", deepMatches.first().id)
+
+        store.renameTranscript("job-1", "  Mom Sunday Call  ", updatedAtMillis = 2_000L)
+        val renamed = store.getTranscript("job-1")!!
+        assertEquals("Mom Sunday Call", renamed.title)
+        assertEquals(2_000L, renamed.updatedAtMillis)
+
+        val titleMatches = store.searchSummaries("Sunday").first()
+        assertEquals(listOf("Mom Sunday Call"), titleMatches.map { it.title })
     }
 }
