@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +26,7 @@ import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
 import com.parthmule.transcriber.network.OpenRouterClient
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
+import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
 import com.parthmule.transcriber.ui.HomeScreen
@@ -34,6 +36,7 @@ import com.parthmule.transcriber.ui.theme.TranscriberTheme
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -72,6 +75,30 @@ class MainActivity : ComponentActivity() {
                 val transcripts by transcriptStore.observeTranscripts()
                     .collectAsState(initial = emptyList())
                 val activeJob by TranscriptionServiceState.activeJob.collectAsState()
+
+                LaunchedEffect(Unit) {
+                    if (TranscriptionServiceState.activeJob.value == null) {
+                        withContext(Dispatchers.IO) {
+                            val existing = transcriptStore.observeTranscripts().first()
+                            for (entity in existing) {
+                                if (entity.status == JobStatus.RUNNING.name) {
+                                    val recoveredStatus = if (entity.completedChunks > 0) {
+                                        JobStatus.PARTIAL.name
+                                    } else {
+                                        JobStatus.CANCELLED.name
+                                    }
+                                    transcriptStore.upsertTranscript(
+                                        entity.copy(
+                                            status = recoveredStatus,
+                                            errorMessage = "Interrupted previously. Tap Resume to continue.",
+                                            updatedAtMillis = System.currentTimeMillis(),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 val notificationPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),

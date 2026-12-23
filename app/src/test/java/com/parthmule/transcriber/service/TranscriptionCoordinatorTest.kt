@@ -12,6 +12,11 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -241,6 +246,62 @@ class TranscriptionCoordinatorTest {
             val extract3Idx = timeline.indexOf("extract:3")
             assertTrue(upload0Idx >= 0 && extract3Idx >= 0)
             assertTrue("Expected upload:0 before extract:3, got $timeline", upload0Idx < extract3Idx)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun externalJobCancel_persistsCancelledStatusEvenWhenCoroutineIsCancelled() = runTest {
+        val tempRoot = Files.createTempDirectory("coord_ext_cancel_").toFile()
+        val cachedAudio = File(tempRoot, "source.audio").apply { writeText("audio") }
+        try {
+            val backingStore = InMemoryTranscriptStore()
+            val cancellableStore = object : com.parthmule.transcriber.storage.TranscriptStore by backingStore {
+                override suspend fun upsertTranscript(entity: com.parthmule.transcriber.storage.TranscriptEntity) {
+                    currentCoroutineContext().ensureActive()
+                    backingStore.upsertTranscript(entity)
+                }
+            }
+            val chunk1Started = CompletableDeferred<Unit>()
+            val neverFinishes = CompletableDeferred<ChunkTranscriptionResult>()
+
+            val preparer = FakeAudioPreparer(durationSeconds = 560.0)
+            val api = RecordingTranscriptionApi { index ->
+                if (index == 0) {
+                    ChunkTranscriptionResult("Saved chunk zero.", TranscriptionUsage(300.0, 0.001), "g0")
+                } else {
+                    chunk1Started.complete(Unit)
+                    neverFinishes.await()
+                }
+            }
+
+            val coordinator = TranscriptionCoordinator(
+                store = cancellableStore,
+                api = api,
+                audioPreparer = preparer,
+                tempRootDir = File(tempRoot, "chunks"),
+                initialConcurrency = 1,
+                delayFn = {},
+            )
+
+            val job = launch {
+                coordinator.runJob(
+                    jobId = "job-ext-cancel",
+                    title = "Cancelled externally",
+                    audioFile = cachedAudio,
+                    apiKey = "sk-or-v1-test",
+                    modelId = "openai/whisper-large-v3-turbo",
+                )
+            }
+
+            chunk1Started.await()
+            job.cancelAndJoin()
+
+            val persisted = backingStore.getTranscript("job-ext-cancel")!!
+            assertEquals(JobStatus.CANCELLED.name, persisted.status)
+            assertEquals(1, persisted.completedChunks)
+            assertEquals("Saved chunk zero.", persisted.transcriptText)
         } finally {
             tempRoot.deleteRecursively()
         }

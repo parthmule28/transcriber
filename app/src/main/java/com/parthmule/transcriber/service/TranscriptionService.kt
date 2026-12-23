@@ -92,6 +92,16 @@ class TranscriptionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
+                TranscriptionServiceState.activeJob.value?.let { active ->
+                    val cancelling = active.copy(statusLine = "Cancelling…")
+                    TranscriptionServiceState.update(cancelling)
+                    updateNotification(
+                        title = cancelling.title,
+                        statusLine = cancelling.statusLine,
+                        completed = cancelling.completedChunks,
+                        total = cancelling.totalChunks,
+                    )
+                }
                 currentJob?.cancel()
                 return START_NOT_STICKY
             }
