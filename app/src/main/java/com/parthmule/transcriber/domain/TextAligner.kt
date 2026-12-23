@@ -4,6 +4,14 @@ import java.lang.Character.UnicodeScript
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** [segments] with their words replaced by the matching part of the current [text], which may be blank. */
+internal fun alignSegments(text: String, segments: List<TranscriptSegmentData>): List<TranscriptSegmentData> {
+    val cuts = TextAligner.cuts(text, segments.map { it.text })
+    return segments.mapIndexed { i, segment -> segment.copy(text = text.substring(cuts[i], cuts[i + 1])) }
+}
+
+internal val SENTENCE_ENDINGS = setOf('.', '!', '?', '。', '！', '？', '।')
+
 /** Finds which part of a possibly edited text belongs to each of the units it was built from. */
 internal object TextAligner {
     private val SCRIPTS_WITHOUT_SPACES = setOf(
@@ -13,6 +21,8 @@ internal object TextAligner {
     private val MARK_TYPES = setOf(
         Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt(),
     )
+
+    private const val MAX_SNAP_TOKENS = 3
 
     private class Token(val start: Int, val word: String)
 
@@ -33,6 +43,12 @@ internal object TextAligner {
         val nextMatched = IntArray(original.size + 1) { original.size }
         for (i in original.indices.reversed()) nextMatched[i] = if (matches[i] >= 0) i else nextMatched[i + 1]
 
+        fun startOf(token: Int) = if (token < current.size) current[token].start else text.length
+        fun nearestSentenceStart(estimate: Int, allowed: IntRange): Int =
+            (0..MAX_SNAP_TOKENS).flatMap { listOf(estimate + it, estimate - it) }.firstOrNull { token ->
+                token in allowed && lastVisibleBefore(text, startOf(token)) in SENTENCE_ENDINGS
+            } ?: estimate
+
         val cuts = IntArray(units.size + 1)
         var position = 0
         var lastMatched = -1
@@ -47,11 +63,18 @@ internal object TextAligner {
             // Unmatched words between two matches are shared out in proportion.
             val originalGap = next - lastMatched - 1
             val share = if (originalGap == 0) 1.0 else (position - lastMatched - 1).toDouble() / originalGap
-            val token = before + 1 + (share * (after - before - 1)).roundToInt()
-            cuts[unit] = if (token < current.size) current[token].start else text.length
+            val estimate = before + 1 + (share * (after - before - 1)).roundToInt()
+            val token = if (originalGap == 0) estimate else nearestSentenceStart(estimate, before + 1..after)
+            cuts[unit] = startOf(token)
         }
         if (units.isNotEmpty()) cuts[units.size] = text.length
         return cuts
+    }
+
+    private fun lastVisibleBefore(text: String, position: Int): Char? {
+        var index = position - 1
+        while (index >= 0 && text[index].isWhitespace()) index--
+        return text.getOrNull(index)
     }
 
     /** Splits at spaces, and into single characters for scripts written without them. */

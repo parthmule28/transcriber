@@ -18,7 +18,6 @@ internal data class TimedWord(
 /** Works out who said each segment. Providers may label segments, words or both, or send only words. */
 internal object SpeakerSegments {
     private const val MIN_SENTENCE_SECONDS = 5.0
-    private val SENTENCE_ENDINGS = setOf('.', '!', '?', '。', '！', '？', '।')
 
     /** Splits [segments] of [text] wherever the speaker of the [words] changes. */
     fun build(
