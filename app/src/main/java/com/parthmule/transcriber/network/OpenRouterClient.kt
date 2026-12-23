@@ -277,6 +277,9 @@ class OpenRouterClient(
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(75, TimeUnit.SECONDS)
             .writeTimeout(75, TimeUnit.SECONDS)
+            // A redirect could send private audio to another server.
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 }

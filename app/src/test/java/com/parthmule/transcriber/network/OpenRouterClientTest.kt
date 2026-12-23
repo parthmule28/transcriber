@@ -103,6 +103,31 @@ class OpenRouterClientTest {
     }
 
     @Test
+    fun transcribeChunk_neverFollowsRedirects() = runTest {
+        MockWebServer().use { otherServer ->
+            otherServer.start()
+            for (status in listOf(301, 302, 307, 308)) {
+                server.enqueue(
+                    MockResponse().setResponseCode(status).setHeader("Location", otherServer.url("/steal").toString()),
+                )
+                otherServer.enqueue(MockResponse().setBody("""{"text":"redirected"}"""))
+
+                val error = runCatching {
+                    client.transcribeChunk(
+                        apiKey = "sk-or-v1-test",
+                        audioFile = tempAudio,
+                        mimeType = "audio/mp4",
+                        model = "openai/whisper-large-v3-turbo",
+                    )
+                }.exceptionOrNull()
+
+                assertEquals("audio sent elsewhere on $status", 0, otherServer.requestCount)
+                assertEquals(status, (error as OpenRouterException.ProviderFailure).statusCode)
+            }
+        }
+    }
+
+    @Test
     fun checkKey_parsesLabelBudgetUsageAndZdrFlag() = runTest {
         server.enqueue(
             MockResponse()
