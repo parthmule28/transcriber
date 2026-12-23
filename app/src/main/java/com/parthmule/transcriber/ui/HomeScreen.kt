@@ -203,12 +203,25 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium,
                             )
+                            if (!readyToTranscribe) {
+                                Text(
+                                    text = "Finish setup in Settings (API key + ZDR) to transcribe.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { onStartTranscription(sharedAudioUri, resolvedTitle) },
-                                    enabled = readyToTranscribe && !isStartingJob,
-                                ) {
-                                    Text(if (isStartingJob) "Starting…" else "Transcribe")
+                                if (readyToTranscribe) {
+                                    Button(
+                                        onClick = { onStartTranscription(sharedAudioUri, resolvedTitle) },
+                                        enabled = !isStartingJob,
+                                    ) {
+                                        Text(if (isStartingJob) "Starting…" else "Transcribe")
+                                    }
+                                } else {
+                                    Button(onClick = onOpenSettings) {
+                                        Text("Open Settings")
+                                    }
                                 }
                                 TextButton(onClick = onClearSelectedAudio, enabled = !isStartingJob) {
                                     Text("Clear")

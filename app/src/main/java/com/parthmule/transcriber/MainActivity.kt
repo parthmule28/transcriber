@@ -79,7 +79,15 @@ class MainActivity : ComponentActivity() {
                     // Foreground service still runs even if notification permission is declined.
                 }
 
+                fun refreshSettingsState() {
+                    hasApiKey = apiKeyStore.hasKey()
+                    zdrAcknowledged = apiKeyStore.isZdrAcknowledged()
+                }
+
                 BackHandler(enabled = currentScreen != Screen.Home) {
+                    if (currentScreen == Screen.Settings) {
+                        refreshSettingsState()
+                    }
                     currentScreen = Screen.Home
                 }
 
@@ -88,9 +96,11 @@ class MainActivity : ComponentActivity() {
                         apiKeyStore = apiKeyStore,
                         apiClient = openRouterClient,
                         onBack = {
-                            hasApiKey = apiKeyStore.hasKey()
-                            zdrAcknowledged = apiKeyStore.isZdrAcknowledged()
+                            refreshSettingsState()
                             currentScreen = Screen.Home
+                        },
+                        onSettingsChanged = {
+                            refreshSettingsState()
                         },
                     )
 
