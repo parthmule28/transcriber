@@ -1,5 +1,7 @@
 package com.parthmule.transcriber.service
 
+import com.parthmule.transcriber.audio.AudioExtractionSession
+import com.parthmule.transcriber.audio.AudioProbeInfo
 import com.parthmule.transcriber.audio.ExtractedChunk
 import com.parthmule.transcriber.domain.AudioChunk
 import com.parthmule.transcriber.domain.ChunkPlanner
@@ -22,7 +24,25 @@ import kotlinx.coroutines.delay
 
 interface AudioSourcePreparer {
     fun probeDurationSeconds(audioFile: File): Double
+
+    fun probeAudio(audioFile: File): AudioProbeInfo =
+        AudioProbeInfo(durationSeconds = probeDurationSeconds(audioFile), mimeType = null)
+
     fun extractChunk(audioFile: File, chunk: AudioChunk, outputDir: File): ExtractedChunk
+
+    fun extractChunk(
+        audioFile: File,
+        chunk: AudioChunk,
+        outputDir: File,
+        knownMimeType: String?,
+    ): ExtractedChunk = extractChunk(audioFile, chunk, outputDir)
+
+    fun openSession(audioFile: File): AudioExtractionSession = object : AudioExtractionSession {
+        override val info: AudioProbeInfo by lazy { probeAudio(audioFile) }
+        override fun extractChunk(chunk: AudioChunk, outputDir: File): ExtractedChunk =
+            this@AudioSourcePreparer.extractChunk(audioFile, chunk, outputDir, info.mimeType)
+        override fun close() {}
+    }
 }
 
 data class ActiveJobState(
@@ -36,7 +56,7 @@ data class ActiveJobState(
 )
 
 /**
- * Coordinates chunk extraction, OpenRouter transcription, Room checkpointing,
+ * Coordinates pipelined chunk extraction, OpenRouter transcription, Room checkpointing,
  * resume-without-rebilling, and cleanup of temporary/cached audio files.
  */
 class TranscriptionCoordinator(
@@ -60,6 +80,7 @@ class TranscriptionCoordinator(
         val existingEntity = store.getTranscript(jobId)
         val createdAt = existingEntity?.createdAtMillis ?: nowMillis()
         val jobTempDir = File(tempRootDir, jobId)
+        val sourceAudioPath = audioFile.absolutePath
 
         var durationSeconds = existingEntity?.durationSeconds ?: 0.0
         var totalChunks = existingEntity?.totalChunks ?: 0
@@ -91,175 +112,185 @@ class TranscriptionCoordinator(
                 ),
             )
 
-            durationSeconds = audioPreparer.probeDurationSeconds(audioFile)
-            val planned = ChunkPlanner.plan(durationSeconds)
-            totalChunks = planned.size
+            audioPreparer.openSession(audioFile).use { session ->
+                val probe = session.info
+                durationSeconds = probe.durationSeconds
+                val planned = ChunkPlanner.plan(durationSeconds)
+                val spanByIndex = planned.associateBy { it.index }
+                totalChunks = planned.size
 
-            val initialText = TranscriptAssembler.assemble(completedText)
-            store.upsertTranscript(
-                TranscriptEntity(
+                val initialText = TranscriptAssembler.assemble(completedText)
+                store.upsertTranscript(
+                    TranscriptEntity(
+                        id = jobId,
+                        title = title,
+                        cachedAudioPath = sourceAudioPath,
+                        durationSeconds = durationSeconds,
+                        modelId = modelId,
+                        status = JobStatus.RUNNING.name,
+                        completedChunks = completedText.size,
+                        totalChunks = totalChunks,
+                        transcriptText = initialText,
+                        totalCost = null,
+                        errorMessage = null,
+                        createdAtMillis = createdAt,
+                        updatedAtMillis = nowMillis(),
+                    ),
+                )
+
+                val missingIndices = planned
+                    .filter { !completedText.containsKey(it.index) }
+                    .map { it.index }
+
+                val checkpointingApi = object : TranscriptionApi {
+                    override suspend fun checkKey(apiKey: String): KeyStatus = api.checkKey(apiKey)
+
+                    override suspend fun listAvailableModels(apiKey: String): List<String> =
+                        api.listAvailableModels(apiKey)
+
+                    override suspend fun transcribeChunk(
+                        apiKey: String,
+                        audioFile: File,
+                        mimeType: String,
+                        model: String,
+                        language: String?,
+                    ): ChunkTranscriptionResult {
+                        val result = api.transcribeChunk(apiKey, audioFile, mimeType, model, language)
+                        val chunkIndex = fileToChunkIndex[audioFile.absolutePath]
+                        if (chunkIndex != null) {
+                            val cost = result.usage?.cost
+                            store.saveChunk(jobId, chunkIndex, result.text, cost)
+                            completedText[chunkIndex] = result.text
+                            if (cost == null) {
+                                missingCost.set(true)
+                            } else {
+                                completedCosts[chunkIndex] = cost
+                            }
+                            val assembled = TranscriptAssembler.assemble(completedText)
+                            store.upsertTranscript(
+                                TranscriptEntity(
+                                    id = jobId,
+                                    title = title,
+                                    cachedAudioPath = sourceAudioPath,
+                                    durationSeconds = durationSeconds,
+                                    modelId = modelId,
+                                    status = JobStatus.RUNNING.name,
+                                    completedChunks = completedText.size,
+                                    totalChunks = totalChunks,
+                                    transcriptText = assembled,
+                                    totalCost = null,
+                                    errorMessage = null,
+                                    createdAtMillis = createdAt,
+                                    updatedAtMillis = nowMillis(),
+                                ),
+                            )
+                        }
+                        return result
+                    }
+                }
+
+                val runner = ChunkTranscriptionRunner(
+                    api = checkpointingApi,
+                    initialConcurrency = initialConcurrency,
+                    delayFn = delayFn,
+                )
+                val runReport = runner.runPipelined(
+                    apiKey = apiKey,
+                    model = modelId,
+                    chunkIndices = missingIndices,
+                    totalChunks = totalChunks,
+                    language = language,
+                    prepareChunk = { index ->
+                        val span = spanByIndex.getValue(index)
+                        if (completedText.isEmpty()) {
+                            onProgress(
+                                ActiveJobState(
+                                    jobId = jobId,
+                                    title = title,
+                                    modelId = modelId,
+                                    completedChunks = 0,
+                                    totalChunks = totalChunks,
+                                    statusLine = "Preparing part ${index + 1} of $totalChunks…",
+                                    liveTranscript = "",
+                                ),
+                            )
+                        }
+                        val extracted = session.extractChunk(span, jobTempDir)
+                        fileToChunkIndex[extracted.file.absolutePath] = span.index
+                        PreparedChunk(span.index, extracted.file, extracted.mimeType)
+                    },
+                    onChunkFinished = { prepared ->
+                        prepared.file.delete()
+                    },
+                ) { event ->
+                    val liveText = TranscriptAssembler.assemble(completedText)
+                    val statusLine = when (event) {
+                        is ChunkEvent.Started ->
+                            "Transcribing part ${event.index + 1} of $totalChunks…"
+                        is ChunkEvent.Retrying ->
+                            "Part ${event.index + 1} retrying in ${event.delaySeconds.toInt()}s…"
+                        is ChunkEvent.Completed ->
+                            "Done ${completedText.size} of $totalChunks parts"
+                        is ChunkEvent.Failed ->
+                            "Part ${event.index + 1} failed: ${event.error.userMessage}"
+                    }
+                    onProgress(
+                        ActiveJobState(
+                            jobId = jobId,
+                            title = title,
+                            modelId = modelId,
+                            completedChunks = completedText.size,
+                            totalChunks = totalChunks,
+                            statusLine = statusLine,
+                            liveTranscript = liveText,
+                        ),
+                    )
+                }
+
+                val finalText = TranscriptAssembler.assemble(completedText)
+                val isComplete = runReport.failedChunks.isEmpty() && completedText.size == totalChunks
+                val finalStatus = when {
+                    isComplete -> JobStatus.COMPLETED
+                    completedText.isNotEmpty() -> JobStatus.PARTIAL
+                    else -> JobStatus.FAILED
+                }
+                val totalCost = if (isComplete && totalChunks > 0 && !missingCost.get()) {
+                    completedCosts.values.filterNotNull().sum()
+                } else {
+                    null
+                }
+                val errorMessage = runReport.failedChunks.values.firstOrNull()?.userMessage
+                val remainingCachedPath = if (isComplete) {
+                    audioFile.delete()
+                    null
+                } else {
+                    sourceAudioPath
+                }
+
+                val finalEntity = TranscriptEntity(
                     id = jobId,
                     title = title,
-                    cachedAudioPath = audioFile.absolutePath,
+                    cachedAudioPath = remainingCachedPath,
                     durationSeconds = durationSeconds,
                     modelId = modelId,
-                    status = JobStatus.RUNNING.name,
+                    status = finalStatus.name,
                     completedChunks = completedText.size,
                     totalChunks = totalChunks,
-                    transcriptText = initialText,
-                    totalCost = null,
-                    errorMessage = null,
+                    transcriptText = finalText,
+                    totalCost = totalCost,
+                    errorMessage = errorMessage,
                     createdAtMillis = createdAt,
                     updatedAtMillis = nowMillis(),
-                ),
-            )
-
-            val missingSpans = planned.filter { !completedText.containsKey(it.index) }
-            val preparedChunks = mutableListOf<PreparedChunk>()
-            for (span in missingSpans) {
-                onProgress(
-                    ActiveJobState(
-                        jobId = jobId,
-                        title = title,
-                        modelId = modelId,
-                        completedChunks = completedText.size,
-                        totalChunks = totalChunks,
-                        statusLine = "Preparing part ${span.index + 1} of $totalChunks…",
-                        liveTranscript = TranscriptAssembler.assemble(completedText),
-                    ),
                 )
-                val extracted = audioPreparer.extractChunk(audioFile, span, jobTempDir)
-                fileToChunkIndex[extracted.file.absolutePath] = span.index
-                preparedChunks += PreparedChunk(span.index, extracted.file, extracted.mimeType)
+                store.upsertTranscript(finalEntity)
+                return finalEntity
             }
-
-            val sourceAudioPath = audioFile.absolutePath
-            val safeCheckpointingApi = object : TranscriptionApi {
-                override suspend fun checkKey(apiKey: String): KeyStatus = api.checkKey(apiKey)
-
-                override suspend fun listAvailableModels(apiKey: String): List<String> =
-                    api.listAvailableModels(apiKey)
-
-                override suspend fun transcribeChunk(
-                    apiKey: String,
-                    audioFile: File,
-                    mimeType: String,
-                    model: String,
-                    language: String?,
-                ): ChunkTranscriptionResult {
-                    val result = api.transcribeChunk(apiKey, audioFile, mimeType, model, language)
-                    val chunkIndex = fileToChunkIndex[audioFile.absolutePath]
-                    if (chunkIndex != null) {
-                        val cost = result.usage?.cost
-                        store.saveChunk(jobId, chunkIndex, result.text, cost)
-                        completedText[chunkIndex] = result.text
-                        if (cost == null) {
-                            missingCost.set(true)
-                        } else {
-                            completedCosts[chunkIndex] = cost
-                        }
-                        audioFile.delete()
-                        val assembled = TranscriptAssembler.assemble(completedText)
-                        store.upsertTranscript(
-                            TranscriptEntity(
-                                id = jobId,
-                                title = title,
-                                cachedAudioPath = sourceAudioPath,
-                                durationSeconds = durationSeconds,
-                                modelId = modelId,
-                                status = JobStatus.RUNNING.name,
-                                completedChunks = completedText.size,
-                                totalChunks = totalChunks,
-                                transcriptText = assembled,
-                                totalCost = null,
-                                errorMessage = null,
-                                createdAtMillis = createdAt,
-                                updatedAtMillis = nowMillis(),
-                            ),
-                        )
-                    }
-                    return result
-                }
-            }
-
-            val runner = ChunkTranscriptionRunner(
-                api = safeCheckpointingApi,
-                initialConcurrency = initialConcurrency,
-                delayFn = delayFn,
-            )
-            val runReport = runner.run(
-                apiKey = apiKey,
-                model = modelId,
-                chunks = preparedChunks,
-                language = language,
-            ) { event ->
-                val liveText = TranscriptAssembler.assemble(completedText)
-                val statusLine = when (event) {
-                    is ChunkEvent.Started ->
-                        "Transcribing part ${event.index + 1} of $totalChunks…"
-                    is ChunkEvent.Retrying ->
-                        "Part ${event.index + 1} of $totalChunks retrying in ${event.delaySeconds.toInt()}s…"
-                    is ChunkEvent.Completed ->
-                        "Done ${completedText.size} of $totalChunks parts"
-                    is ChunkEvent.Failed ->
-                        "Part ${event.index + 1} failed: ${event.error.userMessage}"
-                }
-                onProgress(
-                    ActiveJobState(
-                        jobId = jobId,
-                        title = title,
-                        modelId = modelId,
-                        completedChunks = completedText.size,
-                        totalChunks = totalChunks,
-                        statusLine = statusLine,
-                        liveTranscript = liveText,
-                    ),
-                )
-            }
-
-            val finalText = TranscriptAssembler.assemble(completedText)
-            val isComplete = runReport.failedChunks.isEmpty() && completedText.size == totalChunks
-            val finalStatus = when {
-                isComplete -> JobStatus.COMPLETED
-                completedText.isNotEmpty() -> JobStatus.PARTIAL
-                else -> JobStatus.FAILED
-            }
-            val totalCost = if (isComplete && totalChunks > 0 && !missingCost.get()) {
-                completedCosts.values.filterNotNull().sum()
-            } else {
-                null
-            }
-            val errorMessage = runReport.failedChunks.values.firstOrNull()?.userMessage
-            val remainingCachedPath = if (isComplete) {
-                audioFile.delete()
-                null
-            } else {
-                sourceAudioPath
-            }
-
-            val finalEntity = TranscriptEntity(
-                id = jobId,
-                title = title,
-                cachedAudioPath = remainingCachedPath,
-                durationSeconds = durationSeconds,
-                modelId = modelId,
-                status = finalStatus.name,
-                completedChunks = completedText.size,
-                totalChunks = totalChunks,
-                transcriptText = finalText,
-                totalCost = totalCost,
-                errorMessage = errorMessage,
-                createdAtMillis = createdAt,
-                updatedAtMillis = nowMillis(),
-            )
-            store.upsertTranscript(finalEntity)
-            return finalEntity
         } catch (cancelled: CancellationException) {
             store.upsertTranscript(
                 TranscriptEntity(
                     id = jobId,
                     title = title,
-                    cachedAudioPath = audioFile.absolutePath,
+                    cachedAudioPath = sourceAudioPath,
                     durationSeconds = durationSeconds,
                     modelId = modelId,
                     status = JobStatus.CANCELLED.name,
@@ -280,7 +311,7 @@ class TranscriptionCoordinator(
             val failedEntity = TranscriptEntity(
                 id = jobId,
                 title = title,
-                cachedAudioPath = audioFile.absolutePath,
+                cachedAudioPath = sourceAudioPath,
                 durationSeconds = durationSeconds,
                 modelId = modelId,
                 status = if (completedText.isNotEmpty()) JobStatus.PARTIAL.name else JobStatus.FAILED.name,

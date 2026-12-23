@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.network
 
+import android.util.Log
 import com.parthmule.transcriber.data.CuratedSttModels
 import java.io.File
 import java.io.IOException
@@ -129,6 +130,7 @@ class OpenRouterClient(
             .post(multipart)
             .build()
 
+        val startMs = System.currentTimeMillis()
         val (bodyText, generationId) = executeRequest(request)
         val root = parseObject(bodyText)
         val text = root.stringOrNull("text") ?: throw OpenRouterException.ProviderFailure(200)
@@ -137,6 +139,12 @@ class OpenRouterClient(
             TranscriptionUsage(
                 seconds = it.doubleOrNull("seconds"),
                 cost = it.doubleOrNull("cost"),
+            )
+        }
+        runCatching {
+            Log.d(
+                TAG,
+                "transcribe ok seconds=${usage?.seconds} cost=${usage?.cost} genId=$generationId elapsedMs=${System.currentTimeMillis() - startMs}",
             )
         }
 
@@ -244,8 +252,9 @@ class OpenRouterClient(
         (this[key] as? JsonPrimitive)?.booleanOrNull
 
     companion object {
+        private const val TAG = "OpenRouterClient"
         const val DEFAULT_BASE_URL = "https://openrouter.ai/api/v1/"
-        const val ZDR_PROVIDER_PREFERENCES = """{"zdr":true,"data_collection":"deny"}"""
+        const val ZDR_PROVIDER_PREFERENCES = """{"zdr":true,"data_collection":"deny","sort":"price"}"""
 
         private val IN_FLIGHT_LIMIT_SOURCES = setOf(
             "openrouter_in_flight_budget",

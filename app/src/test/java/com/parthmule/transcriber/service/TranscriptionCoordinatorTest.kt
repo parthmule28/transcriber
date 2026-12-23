@@ -190,4 +190,59 @@ class TranscriptionCoordinatorTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun pipelinedExecution_startsUploadingFirstChunkBeforeExtractingSecondChunk() = runTest {
+        val tempRoot = Files.createTempDirectory("coord_pipe_").toFile()
+        val cachedAudio = File(tempRoot, "source.audio").apply { writeText("audio") }
+        val timeline = CopyOnWriteArrayList<String>()
+        try {
+            val store = InMemoryTranscriptStore()
+            val preparer = object : AudioSourcePreparer {
+                override fun probeDurationSeconds(audioFile: File): Double = 1150.0 // 4 chunks
+
+                override fun extractChunk(
+                    audioFile: File,
+                    chunk: AudioChunk,
+                    outputDir: File,
+                ): ExtractedChunk {
+                    outputDir.mkdirs()
+                    timeline += "extract:${chunk.index}"
+                    val out = File(outputDir, "chunk_${chunk.index}.m4a").apply {
+                        writeBytes(byteArrayOf(1, 2, 3))
+                    }
+                    return ExtractedChunk(chunk.index, out, "audio/mp4")
+                }
+            }
+            val api = RecordingTranscriptionApi { index ->
+                timeline += "upload:$index"
+                ChunkTranscriptionResult("Chunk $index.", TranscriptionUsage(280.0, 0.001), "g$index")
+            }
+
+            val coordinator = TranscriptionCoordinator(
+                store = store,
+                api = api,
+                audioPreparer = preparer,
+                tempRootDir = File(tempRoot, "chunks"),
+                initialConcurrency = 1,
+                delayFn = {},
+            )
+
+            val result = coordinator.runJob(
+                jobId = "job-pipe",
+                title = "Pipelined recording",
+                audioFile = cachedAudio,
+                apiKey = "sk-or-v1-test",
+                modelId = "openai/whisper-large-v3-turbo",
+            )
+
+            assertEquals(JobStatus.COMPLETED.name, result.status)
+            val upload0Idx = timeline.indexOf("upload:0")
+            val extract3Idx = timeline.indexOf("extract:3")
+            assertTrue(upload0Idx >= 0 && extract3Idx >= 0)
+            assertTrue("Expected upload:0 before extract:3, got $timeline", upload0Idx < extract3Idx)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }
