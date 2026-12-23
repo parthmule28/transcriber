@@ -37,6 +37,7 @@ class WavWriterTest {
             assertEquals(dataSize, header.getInt(40))
 
             val pcm = ByteBuffer.wrap(bytes, WavWriter.HEADER_SIZE_BYTES, dataSize)
+                .slice()
                 .order(ByteOrder.LITTLE_ENDIAN)
             samples.forEach { expected ->
                 assertEquals(expected, pcm.getShort())
@@ -70,6 +71,7 @@ class WavWriterTest {
             assertEquals(dataSize, header.getInt(40))
 
             val pcm = ByteBuffer.wrap(bytes, WavWriter.HEADER_SIZE_BYTES, dataSize)
+                .slice()
                 .order(ByteOrder.LITTLE_ENDIAN)
             assertEquals(expected[0], pcm.getShort(0))
             assertEquals(expected[25_000], pcm.getShort(25_000 * 2))
