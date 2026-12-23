@@ -5,14 +5,16 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.pow
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
@@ -48,9 +50,14 @@ data class ChunkRunReport(
 }
 
 /**
- * Runs audio chunks against [TranscriptionApi] with pipelined extraction and
- * adaptive concurrency: starts at [initialConcurrency] (default 2) and automatically
- * steps down to 1 on OpenRouter `402` concurrent credit holds or `429` rate limits.
+ * Runs audio chunks against [TranscriptionApi] using a decoupled producer–consumer
+ * pipeline (`Channel(capacity = 2)`):
+ *
+ * - One dedicated producer extracts chunks sequentially (ideal for reusing a single
+ *   `MediaExtractor`) without ever waiting on the upload [serialLock].
+ * - Consumer workers upload chunks concurrently starting at [initialConcurrency]
+ *   (default 2), automatically stepping down to 1 on `402` concurrent credit holds
+ *   or `429` rate limits.
  */
 class ChunkTranscriptionRunner(
     private val api: TranscriptionApi,
@@ -94,25 +101,65 @@ class ChunkTranscriptionRunner(
         val costs = ConcurrentHashMap<Int, Double?>()
         val hasMissingCost = AtomicInteger(0)
 
-        val concurrency = Semaphore(initialConcurrency.coerceAtLeast(1))
         val serialLock = Semaphore(1)
         val throttledToSerial = AtomicBoolean(false)
         val inFlight = AtomicInteger(0)
+        val childCancellation = AtomicReference<CancellationException?>(null)
+        val workerCount = initialConcurrency.coerceAtLeast(1)
 
-        val jobs = chunkIndices.map { chunkIndex ->
-            async {
-                val activePermit = if (throttledToSerial.get()) serialLock else concurrency
-                activePermit.withPermit {
-                    if (throttledToSerial.get() && activePermit !== serialLock) {
-                        serialLock.withPermit {
-                            prepareAndProcess(
+        val channel = Channel<PreparedChunk>(
+            capacity = PREFETCH_CAPACITY,
+            onUndeliveredElement = { undelivered -> onChunkFinished(undelivered) },
+        )
+
+        val producer = launch {
+            try {
+                for (chunkIndex in chunkIndices) {
+                    val prepared = try {
+                        prepareChunk(chunkIndex)
+                    } catch (cancelled: CancellationException) {
+                        childCancellation.compareAndSet(null, cancelled)
+                        throw cancelled
+                    } catch (error: OpenRouterException) {
+                        failed[chunkIndex] = error
+                        onEvent(ChunkEvent.Failed(chunkIndex, totalChunks, error))
+                        continue
+                    }
+                    channel.send(prepared)
+                }
+            } finally {
+                channel.close()
+            }
+        }
+
+        val consumers = (0 until workerCount).map {
+            launch {
+                for (prepared in channel) {
+                    try {
+                        if (throttledToSerial.get()) {
+                            serialLock.withPermit {
+                                processChunk(
+                                    apiKey = apiKey,
+                                    model = model,
+                                    language = language,
+                                    chunk = prepared,
+                                    total = totalChunks,
+                                    completed = completed,
+                                    failed = failed,
+                                    costs = costs,
+                                    hasMissingCost = hasMissingCost,
+                                    inFlight = inFlight,
+                                    onThrottle = { throttledToSerial.set(true) },
+                                    onEvent = onEvent,
+                                )
+                            }
+                        } else {
+                            processChunk(
                                 apiKey = apiKey,
                                 model = model,
                                 language = language,
-                                chunkIndex = chunkIndex,
+                                chunk = prepared,
                                 total = totalChunks,
-                                prepareChunk = prepareChunk,
-                                onChunkFinished = onChunkFinished,
                                 completed = completed,
                                 failed = failed,
                                 costs = costs,
@@ -122,28 +169,27 @@ class ChunkTranscriptionRunner(
                                 onEvent = onEvent,
                             )
                         }
-                    } else {
-                        prepareAndProcess(
-                            apiKey = apiKey,
-                            model = model,
-                            language = language,
-                            chunkIndex = chunkIndex,
-                            total = totalChunks,
-                            prepareChunk = prepareChunk,
-                            onChunkFinished = onChunkFinished,
-                            completed = completed,
-                            failed = failed,
-                            costs = costs,
-                            hasMissingCost = hasMissingCost,
-                            inFlight = inFlight,
-                            onThrottle = { throttledToSerial.set(true) },
-                            onEvent = onEvent,
-                        )
+                    } catch (cancelled: CancellationException) {
+                        childCancellation.compareAndSet(null, cancelled)
+                        producer.cancel()
+                        throw cancelled
+                    } finally {
+                        onChunkFinished(prepared)
                     }
                 }
             }
         }
-        jobs.awaitAll()
+
+        try {
+            consumers.joinAll()
+            producer.join()
+        } catch (cancelled: CancellationException) {
+            producer.cancel()
+            consumers.forEach { it.cancel() }
+            throw cancelled
+        }
+
+        childCancellation.get()?.let { throw it }
 
         val totalCost = if (
             failed.isEmpty() &&
@@ -162,52 +208,6 @@ class ChunkTranscriptionRunner(
             totalCost = totalCost,
             totalChunks = totalChunks,
         )
-    }
-
-    private suspend fun prepareAndProcess(
-        apiKey: String,
-        model: String,
-        language: String?,
-        chunkIndex: Int,
-        total: Int,
-        prepareChunk: suspend (index: Int) -> PreparedChunk,
-        onChunkFinished: (PreparedChunk) -> Unit,
-        completed: ConcurrentHashMap<Int, String>,
-        failed: ConcurrentHashMap<Int, OpenRouterException>,
-        costs: ConcurrentHashMap<Int, Double?>,
-        hasMissingCost: AtomicInteger,
-        inFlight: AtomicInteger,
-        onThrottle: () -> Unit,
-        onEvent: (ChunkEvent) -> Unit,
-    ) {
-        val prepared = try {
-            prepareChunk(chunkIndex)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: OpenRouterException) {
-            failed[chunkIndex] = error
-            onEvent(ChunkEvent.Failed(chunkIndex, total, error))
-            return
-        }
-
-        try {
-            processChunk(
-                apiKey = apiKey,
-                model = model,
-                language = language,
-                chunk = prepared,
-                total = total,
-                completed = completed,
-                failed = failed,
-                costs = costs,
-                hasMissingCost = hasMissingCost,
-                inFlight = inFlight,
-                onThrottle = onThrottle,
-                onEvent = onEvent,
-            )
-        } finally {
-            onChunkFinished(prepared)
-        }
     }
 
     private suspend fun processChunk(
@@ -288,6 +288,7 @@ class ChunkTranscriptionRunner(
 
     companion object {
         const val DEFAULT_CONCURRENCY = 2
+        const val PREFETCH_CAPACITY = 2
         const val DEFAULT_MAX_RETRIES = 3
         const val DEFAULT_BASE_RETRY_DELAY_MILLIS = 2_000L
         const val DEFAULT_MAX_RETRY_DELAY_MILLIS = 10_000L

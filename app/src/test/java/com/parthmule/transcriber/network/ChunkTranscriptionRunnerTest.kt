@@ -174,4 +174,36 @@ class ChunkTranscriptionRunnerTest {
         assertEquals(1, attempts.get())
         assertTrue(report.failedChunks[0] is OpenRouterException.InsufficientCredits)
     }
+
+    @Test
+    fun producerExtractsNextChunkWhilePreviousChunkIsUploadingAtSerialConcurrency() = runTest {
+        val chunk0UploadStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val chunk1Extracted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        val api = FakeTranscriptionApi { index ->
+            if (index == 0) {
+                chunk0UploadStarted.complete(Unit)
+                // Wait until producer finishes extracting chunk 1 BEFORE chunk 0 finishes uploading.
+                chunk1Extracted.await()
+            }
+            ChunkTranscriptionResult("Part $index done.", TranscriptionUsage(10.0, 0.001), "g$index")
+        }
+
+        val runner = ChunkTranscriptionRunner(api = api, initialConcurrency = 1, delayFn = {})
+        val report = runner.runPipelined(
+            apiKey = "sk-or-v1-test",
+            model = "openai/whisper-large-v3-turbo",
+            chunkIndices = listOf(0, 1),
+            prepareChunk = { index ->
+                if (index == 1) {
+                    chunk0UploadStarted.await()
+                    chunk1Extracted.complete(Unit)
+                }
+                PreparedChunk(index, File("chunk_$index.m4a"), "audio/mp4")
+            },
+        )
+
+        assertTrue(report.isComplete)
+        assertTrue(chunk1Extracted.isCompleted)
+    }
 }

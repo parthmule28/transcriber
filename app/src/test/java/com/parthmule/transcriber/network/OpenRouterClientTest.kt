@@ -57,7 +57,7 @@ class OpenRouterClientTest {
 
         val body = recorded.body.readUtf8()
         assertTrue(body.contains("openai/whisper-large-v3-turbo"))
-        assertTrue(body.contains("""{"zdr":true,"data_collection":"deny"}"""))
+        assertTrue(body.contains("""{"zdr":true,"data_collection":"deny","sort":"price"}"""))
         assertTrue(body.contains("fake-aac-bytes"))
         assertTrue(body.contains("name=\"language\""))
 

@@ -199,7 +199,7 @@ class TranscriptionCoordinatorTest {
         try {
             val store = InMemoryTranscriptStore()
             val preparer = object : AudioSourcePreparer {
-                override fun probeDurationSeconds(audioFile: File): Double = 560.0
+                override fun probeDurationSeconds(audioFile: File): Double = 1150.0 // 4 chunks
 
                 override fun extractChunk(
                     audioFile: File,
@@ -237,7 +237,10 @@ class TranscriptionCoordinatorTest {
             )
 
             assertEquals(JobStatus.COMPLETED.name, result.status)
-            assertEquals(listOf("extract:0", "upload:0", "extract:1", "upload:1"), timeline.toList())
+            val upload0Idx = timeline.indexOf("upload:0")
+            val extract3Idx = timeline.indexOf("extract:3")
+            assertTrue(upload0Idx >= 0 && extract3Idx >= 0)
+            assertTrue("Expected upload:0 before extract:3, got $timeline", upload0Idx < extract3Idx)
         } finally {
             tempRoot.deleteRecursively()
         }
