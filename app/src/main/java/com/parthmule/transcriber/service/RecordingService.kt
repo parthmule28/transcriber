@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.service
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,7 +11,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -23,9 +26,15 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.MainActivity
 import com.parthmule.transcriber.audio.AudioChunkExtractor
+import com.parthmule.transcriber.audio.LiveSegmenter
+import com.parthmule.transcriber.audio.PcmResampler
+import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
+import com.parthmule.transcriber.domain.TranscriptAssembler
+import com.parthmule.transcriber.network.OpenRouterClient
+import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
@@ -33,11 +42,18 @@ import com.parthmule.transcriber.storage.TranscriptEntity
 import com.parthmule.transcriber.ui.formatDuration
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.ceil
+import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -77,22 +93,41 @@ object RecordingServiceState {
 }
 
 /**
- * Foreground microphone recording service writing mono 64 kbps AAC `.m4a` files
- * into `filesDir/recordings/`. Handles AudioFocus interruptions cleanly by auto-pausing.
+ * Foreground microphone recording service supporting two modes:
+ * - Standard (`ACTION_START`): compact mono 64 kbps AAC `.m4a` via `MediaRecorder`.
+ * - Live (`ACTION_START_LIVE`): 16 kHz mono PCM16 `.wav` via `AudioRecord` + silence-aware
+ *   near-live segment uploads through OpenRouter ZDR with full local audio backup.
  */
 class RecordingService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // Standard MediaRecorder state
     private var mediaRecorder: MediaRecorder? = null
     private var outputFile: File? = null
     private var recordingId: String? = null
     private var startedAtWallMillis: Long = 0L
     private var accumulatedMillis: Long = 0L
     private var segmentStartElapsed: Long = 0L
-    private var isPaused: Boolean = false
+    @Volatile private var isPaused: Boolean = false
     private var statusNote: String? = null
     private var amplitudes: List<Float> = emptyList()
     private var tickerJob: Job? = null
+
+    // Live AudioRecord state
+    private var isLiveMode: Boolean = false
+    @Volatile private var isFinalizingLive: Boolean = false
+    private val liveCaptureRunning = AtomicBoolean(false)
+    private val liveDiscardRequested = AtomicBoolean(false)
+    private var liveCaptureJob: Job? = null
+    private var liveUploadJob: Job? = null
+    private var liveStopJob: Job? = null
+    private var liveTitle: String = ""
+    private var liveModelId: String = ""
+    @Volatile private var liveTranscript: String = ""
+    @Volatile private var liveStatus: String? = null
+    private val liveCompletedSegments = AtomicInteger(0)
+    private var liveTempDir: File? = null
+
     private var wakeLock: PowerManager.WakeLock? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
@@ -111,16 +146,21 @@ class RecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> startRecording()
+            ACTION_START -> startStandardRecording()
+            ACTION_START_LIVE -> startLiveRecording()
             ACTION_PAUSE -> pauseRecording(note = null)
             ACTION_RESUME -> resumeRecording()
-            ACTION_STOP -> stopAndSaveRecording()
-            ACTION_DISCARD -> discardRecording()
+            ACTION_STOP -> if (isLiveMode) stopAndSaveLiveRecording() else stopAndSaveRecording()
+            ACTION_DISCARD -> if (isLiveMode) discardLiveRecording() else discardRecording()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        liveDiscardRequested.set(true)
+        liveCaptureRunning.set(false)
+        liveCaptureJob?.cancel()
+        liveUploadJob?.cancel()
         cleanupRecorder(deleteFile = false)
         tickerJob?.cancel()
         RecordingServiceState.updateActive(null)
@@ -130,10 +170,10 @@ class RecordingService : Service() {
         super.onDestroy()
     }
 
-    private fun startRecording() {
-        if (mediaRecorder != null) return
+    private fun startStandardRecording() {
+        if (mediaRecorder != null || isLiveMode) return
 
-        val initialNotification = buildNotification(elapsedMillis = 0L, paused = false)
+        val initialNotification = buildNotification(elapsedMillis = 0L, paused = false, live = false)
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
@@ -141,8 +181,7 @@ class RecordingService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
         )
 
-        val availableBytes = runCatching { StatFs(filesDir.absolutePath).availableBytes }.getOrDefault(0L)
-        if (availableBytes < MIN_FREE_BYTES) {
+        if (!hasEnoughStorage()) {
             RecordingServiceState.setError("Not enough storage space to start recording.")
             stopForegroundAndSelf()
             return
@@ -176,6 +215,7 @@ class RecordingService : Service() {
         requestAudioFocus()
         acquireWakeLock()
 
+        isLiveMode = false
         mediaRecorder = recorder
         outputFile = targetFile
         recordingId = id
@@ -186,22 +226,376 @@ class RecordingService : Service() {
         statusNote = null
         amplitudes = emptyList()
 
-        RecordingServiceState.updateActive(
-            ActiveRecordingState(
-                recordingId = id,
-                elapsedMillis = 0L,
-                isPaused = false,
-                statusNote = null,
-                amplitudes = emptyList(),
-            ),
-        )
-
+        publishActiveStateAndNotification(updateNotif = false)
         startTicker()
     }
 
+    @SuppressLint("MissingPermission")
+    private fun startLiveRecording() {
+        if (mediaRecorder != null || isLiveMode) return
+
+        val initialNotification = buildNotification(elapsedMillis = 0L, paused = false, live = true)
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            initialNotification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+        )
+
+        if (!hasEnoughStorage()) {
+            RecordingServiceState.setError("Not enough storage space to start live transcription.")
+            stopForegroundAndSelf()
+            return
+        }
+
+        isLiveMode = true
+        isFinalizingLive = false
+        liveDiscardRequested.set(false)
+        liveCaptureRunning.set(true)
+        liveCompletedSegments.set(0)
+        liveTranscript = ""
+        liveStatus = "Starting microphone…"
+        startedAtWallMillis = System.currentTimeMillis()
+        accumulatedMillis = 0L
+        segmentStartElapsed = SystemClock.elapsedRealtime()
+        isPaused = false
+        statusNote = null
+        amplitudes = emptyList()
+
+        val id = UUID.randomUUID().toString()
+        val title = formatDefaultRecordingTitle(startedAtWallMillis)
+        val recordingsDir = File(filesDir, "recordings").apply { mkdirs() }
+        val fullWavFile = File(recordingsDir, "$id.wav")
+        val segDir = File(cacheDir, "live_segments/$id").apply { mkdirs() }
+
+        recordingId = id
+        outputFile = fullWavFile
+        liveTitle = title
+        liveTempDir = segDir
+
+        publishActiveStateAndNotification(updateNotif = true)
+
+        liveCaptureJob = serviceScope.launch {
+            val apiKeyStore = ApiKeyStore(
+                prefs = SharedPreferencesKeyValueStore(this@RecordingService),
+                cipher = AndroidKeystoreCipher(),
+            )
+            val apiKey = apiKeyStore.loadKey()
+            val modelId = apiKeyStore.selectedModelId()
+            if (apiKey == null) {
+                RecordingServiceState.setError("Add an OpenRouter API key in Settings before starting live transcription.")
+                segDir.deleteRecursively()
+                resetLiveState()
+                stopForegroundAndSelf()
+                return@launch
+            }
+            liveModelId = modelId
+
+            val minBuf = AudioRecord.getMinBufferSize(
+                PcmResampler.TARGET_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) {
+                RecordingServiceState.setError("Microphone does not support 16 kHz recording.")
+                segDir.deleteRecursively()
+                resetLiveState()
+                stopForegroundAndSelf()
+                return@launch
+            }
+
+            val bufferSize = maxOf(minBuf * 2, LIVE_READ_SAMPLES * 2 * 4)
+            val audioRecord = try {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    PcmResampler.TARGET_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize,
+                )
+            } catch (_: SecurityException) {
+                RecordingServiceState.setError("Microphone permission is required for live transcription.")
+                segDir.deleteRecursively()
+                resetLiveState()
+                stopForegroundAndSelf()
+                return@launch
+            } catch (_: Exception) {
+                RecordingServiceState.setError("Could not initialize microphone.")
+                segDir.deleteRecursively()
+                resetLiveState()
+                stopForegroundAndSelf()
+                return@launch
+            }
+
+            if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { audioRecord.release() }
+                RecordingServiceState.setError("Could not initialize microphone.")
+                segDir.deleteRecursively()
+                resetLiveState()
+                stopForegroundAndSelf()
+                return@launch
+            }
+
+            val store = RoomTranscriptStore(
+                TranscriptDatabase.getInstance(this@RecordingService).transcriptDao(),
+            )
+            store.upsertTranscript(
+                TranscriptEntity(
+                    id = id,
+                    title = title,
+                    cachedAudioPath = fullWavFile.absolutePath,
+                    durationSeconds = 0.0,
+                    modelId = modelId,
+                    status = JobStatus.RUNNING.name,
+                    completedChunks = 0,
+                    totalChunks = 0,
+                    transcriptText = "",
+                    totalCost = null,
+                    errorMessage = null,
+                    createdAtMillis = startedAtWallMillis,
+                    updatedAtMillis = startedAtWallMillis,
+                ),
+            )
+
+            requestAudioFocus()
+            acquireWakeLock()
+
+            val uploadChannel = Channel<Pair<Int, File>>(Channel.UNLIMITED)
+            val completedTexts = ConcurrentHashMap<Int, String>()
+            val completedCosts = ConcurrentHashMap<Int, Double?>()
+            val failedSegments = AtomicInteger(0)
+            val missingCost = AtomicBoolean(false)
+            val api = OpenRouterClient()
+            var fatalAuthError: String? = null
+
+            liveUploadJob = serviceScope.launch {
+                for ((segIndex, segFile) in uploadChannel) {
+                    if (liveDiscardRequested.get()) {
+                        segFile.delete()
+                        continue
+                    }
+                    try {
+                        liveStatus = "Transcribing segment ${segIndex + 1}…"
+                        publishActiveStateAndNotification(updateNotif = false)
+
+                        var attempt = 0
+                        var success = false
+                        while (!success && !liveDiscardRequested.get()) {
+                            try {
+                                val result = api.transcribeChunk(
+                                    apiKey = apiKey,
+                                    audioFile = segFile,
+                                    mimeType = "audio/wav",
+                                    model = modelId,
+                                )
+                                completedTexts[segIndex] = result.text
+                                val cost = result.usage?.cost
+                                if (cost == null) {
+                                    missingCost.set(true)
+                                } else {
+                                    completedCosts[segIndex] = cost
+                                }
+                                store.saveChunk(id, segIndex, result.text, cost)
+                                val assembled = TranscriptAssembler.assemble(completedTexts)
+                                liveTranscript = assembled
+                                val doneCount = completedTexts.size
+                                liveCompletedSegments.set(doneCount)
+                                liveStatus = if (isFinalizingLive) {
+                                    "Finalizing transcript…"
+                                } else {
+                                    "$doneCount segment${if (doneCount == 1) "" else "s"} transcribed"
+                                }
+                                store.upsertTranscript(
+                                    TranscriptEntity(
+                                        id = id,
+                                        title = title,
+                                        cachedAudioPath = fullWavFile.absolutePath,
+                                        durationSeconds = currentElapsedMillis() / 1000.0,
+                                        modelId = modelId,
+                                        status = JobStatus.RUNNING.name,
+                                        completedChunks = doneCount,
+                                        totalChunks = doneCount,
+                                        transcriptText = assembled,
+                                        totalCost = null,
+                                        errorMessage = null,
+                                        createdAtMillis = startedAtWallMillis,
+                                        updatedAtMillis = System.currentTimeMillis(),
+                                    ),
+                                )
+                                publishActiveStateAndNotification(updateNotif = true)
+                                success = true
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: OpenRouterException) {
+                                val retryable = error is OpenRouterException.InFlightBudget ||
+                                    error is OpenRouterException.RateLimited
+                                if (retryable && attempt < LIVE_MAX_RETRIES) {
+                                    val waitMs = error.retryAfterSeconds
+                                        ?.let { ceil(it * 1000.0).toLong() }
+                                        ?: (2_000L * (attempt + 1))
+                                    attempt += 1
+                                    delay(min(waitMs.coerceAtLeast(500L), 5_000L))
+                                } else {
+                                    failedSegments.incrementAndGet()
+                                    if (error is OpenRouterException.InvalidKey ||
+                                        error is OpenRouterException.Forbidden ||
+                                        error is OpenRouterException.InsufficientCredits
+                                    ) {
+                                        fatalAuthError = error.userMessage
+                                        liveStatus = error.userMessage
+                                    } else {
+                                        liveStatus = "Offline — audio still recording safely"
+                                    }
+                                    publishActiveStateAndNotification(updateNotif = false)
+                                    break
+                                }
+                            }
+                        }
+                    } finally {
+                        segFile.delete()
+                    }
+                }
+            }
+
+            val segmenter = LiveSegmenter()
+            var nextSegmentIndex = 0
+            val readBuffer = ShortArray(LIVE_READ_SAMPLES)
+            var wavWriter: WavWriter? = null
+            var tickCount = 0
+
+            try {
+                wavWriter = WavWriter(fullWavFile, sampleRate = PcmResampler.TARGET_SAMPLE_RATE, channels = 1)
+                audioRecord.startRecording()
+                liveStatus = "Listening…"
+                publishActiveStateAndNotification(updateNotif = true)
+
+                while (isActive && liveCaptureRunning.get() && !liveDiscardRequested.get()) {
+                    val read = audioRecord.read(readBuffer, 0, readBuffer.size)
+                    if (read <= 0) {
+                        delay(20L)
+                        continue
+                    }
+                    if (isPaused) {
+                        continue
+                    }
+
+                    wavWriter.writeSamples(readBuffer, read)
+                    val peak = LiveSegmenter.computePeakAmplitude(readBuffer, read)
+                    amplitudes = appendAmplitude(amplitudes, normalizeAmplitude(peak))
+
+                    val emittedSegments = segmenter.feed(readBuffer, read)
+                    for (segmentSamples in emittedSegments) {
+                        val segIdx = nextSegmentIndex++
+                        val segFile = File(segDir, "seg_${segIdx.toString().padStart(4, '0')}.wav")
+                        WavWriter(segFile, sampleRate = PcmResampler.TARGET_SAMPLE_RATE, channels = 1).use {
+                            it.writeSamples(segmentSamples)
+                        }
+                        uploadChannel.send(segIdx to segFile)
+                    }
+
+                    publishActiveStateAndNotification(updateNotif = tickCount % 10 == 0)
+                    tickCount += 1
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                RecordingServiceState.setError("Live recording stopped unexpectedly.")
+            } finally {
+                runCatching { audioRecord.stop() }
+                runCatching { audioRecord.release() }
+                runCatching { wavWriter?.close() }
+                if (!liveDiscardRequested.get()) {
+                    val tail = segmenter.flushRemaining()
+                    if (tail != null) {
+                        val segIdx = nextSegmentIndex++
+                        val segFile = File(segDir, "seg_${segIdx.toString().padStart(4, '0')}.wav")
+                        runCatching {
+                            WavWriter(segFile, sampleRate = PcmResampler.TARGET_SAMPLE_RATE, channels = 1).use {
+                                it.writeSamples(tail)
+                            }
+                            uploadChannel.send(segIdx to segFile)
+                        }
+                    }
+                }
+                uploadChannel.close()
+                if (!liveDiscardRequested.get()) {
+                    liveUploadJob?.join()
+                    val finalElapsedMillis = currentElapsedMillis()
+                    val durationSeconds = runCatching {
+                        AudioChunkExtractor(this@RecordingService).probeDurationSeconds(Uri.fromFile(fullWavFile))
+                    }.getOrElse {
+                        (finalElapsedMillis / 1000.0).coerceAtLeast(0.1)
+                    }
+                    val assembled = TranscriptAssembler.assemble(completedTexts)
+                    val doneCount = completedTexts.size
+                    val failCount = failedSegments.get()
+                    val finalStatus = when {
+                        doneCount > 0 && failCount == 0 -> JobStatus.COMPLETED.name
+                        doneCount > 0 -> JobStatus.PARTIAL.name
+                        else -> JobStatus.RECORDED.name
+                    }
+                    val totalCost = if (finalStatus == JobStatus.COMPLETED.name && !missingCost.get()) {
+                        completedCosts.values.filterNotNull().sum()
+                    } else {
+                        null
+                    }
+                    val errorMsg = fatalAuthError ?: if (failCount > 0) {
+                        "Some live segments could not upload. Audio is saved safely — tap Resume or Transcribe."
+                    } else {
+                        null
+                    }
+                    val totalSegments = doneCount + failCount
+                    store.upsertTranscript(
+                        TranscriptEntity(
+                            id = id,
+                            title = title,
+                            cachedAudioPath = fullWavFile.absolutePath,
+                            durationSeconds = durationSeconds,
+                            modelId = modelId,
+                            status = finalStatus,
+                            completedChunks = doneCount,
+                            totalChunks = totalSegments,
+                            transcriptText = assembled,
+                            totalCost = totalCost,
+                            errorMessage = errorMsg,
+                            createdAtMillis = startedAtWallMillis,
+                            updatedAtMillis = System.currentTimeMillis(),
+                        ),
+                    )
+                    segDir.deleteRecursively()
+                    RecordingServiceState.setFinished(
+                        FinishedRecording(
+                            jobId = id,
+                            title = title,
+                            audioPath = fullWavFile.absolutePath,
+                            durationSeconds = durationSeconds,
+                            alreadyTranscribed = doneCount > 0,
+                        ),
+                    )
+                } else {
+                    fullWavFile.delete()
+                    segDir.deleteRecursively()
+                    runCatching { store.deleteTranscript(id) }
+                }
+                releaseWakeLock()
+                abandonAudioFocus()
+                resetLiveState()
+                stopForegroundAndSelf()
+            }
+        }
+    }
+
     private fun pauseRecording(note: String?) {
+        if (isPaused || isFinalizingLive) return
+        if (isLiveMode) {
+            accumulatedMillis += (SystemClock.elapsedRealtime() - segmentStartElapsed).coerceAtLeast(0L)
+            isPaused = true
+            statusNote = note
+            publishActiveStateAndNotification(updateNotif = true)
+            return
+        }
+
         val recorder = mediaRecorder ?: return
-        if (isPaused) return
         val pausedOk = runCatching { recorder.pause() }.isSuccess
         if (!pausedOk) return
 
@@ -212,9 +606,17 @@ class RecordingService : Service() {
     }
 
     private fun resumeRecording() {
-        val recorder = mediaRecorder ?: return
-        if (!isPaused) return
+        if (!isPaused || isFinalizingLive) return
         requestAudioFocus()
+        if (isLiveMode) {
+            segmentStartElapsed = SystemClock.elapsedRealtime()
+            isPaused = false
+            statusNote = null
+            publishActiveStateAndNotification(updateNotif = true)
+            return
+        }
+
+        val recorder = mediaRecorder ?: return
         val resumedOk = runCatching { recorder.resume() }.isSuccess
         if (!resumedOk) return
 
@@ -222,6 +624,23 @@ class RecordingService : Service() {
         isPaused = false
         statusNote = null
         publishActiveStateAndNotification(updateNotif = true)
+    }
+
+    private fun stopAndSaveLiveRecording() {
+        if (isFinalizingLive) return
+        isFinalizingLive = true
+        liveStatus = "Finalizing transcript…"
+        publishActiveStateAndNotification(updateNotif = true)
+        liveCaptureRunning.set(false)
+        liveStopJob?.cancel()
+    }
+
+    private fun discardLiveRecording() {
+        liveDiscardRequested.set(true)
+        liveCaptureRunning.set(false)
+        liveUploadJob?.cancel()
+        liveCaptureJob?.cancel()
+        RecordingServiceState.updateActive(null)
     }
 
     private fun stopAndSaveRecording() {
@@ -294,6 +713,7 @@ class RecordingService : Service() {
                         title = title,
                         audioPath = file.absolutePath,
                         durationSeconds = durationSeconds,
+                        alreadyTranscribed = false,
                     ),
                 )
             } catch (_: Exception) {
@@ -311,6 +731,17 @@ class RecordingService : Service() {
         releaseWakeLock()
         abandonAudioFocus()
         stopForegroundAndSelf()
+    }
+
+    private fun resetLiveState() {
+        isLiveMode = false
+        isFinalizingLive = false
+        liveCaptureRunning.set(false)
+        liveDiscardRequested.set(false)
+        recordingId = null
+        outputFile = null
+        liveTempDir = null
+        RecordingServiceState.updateActive(null)
     }
 
     private fun startTicker() {
@@ -339,20 +770,30 @@ class RecordingService : Service() {
                 isPaused = isPaused,
                 statusNote = statusNote,
                 amplitudes = amplitudes,
+                isLive = isLiveMode,
+                isFinalizing = isFinalizingLive,
+                liveTranscript = liveTranscript,
+                liveStatus = liveStatus,
+                completedSegments = liveCompletedSegments.get(),
             ),
         )
         if (updateNotif) {
             val manager = getSystemService(NotificationManager::class.java)
-            manager.notify(NOTIFICATION_ID, buildNotification(elapsed, isPaused))
+            manager.notify(NOTIFICATION_ID, buildNotification(elapsed, isPaused, isLiveMode))
         }
     }
 
     private fun currentElapsedMillis(): Long {
-        return if (isPaused) {
+        return if (isPaused || isFinalizingLive) {
             accumulatedMillis
         } else {
             accumulatedMillis + (SystemClock.elapsedRealtime() - segmentStartElapsed).coerceAtLeast(0L)
         }
+    }
+
+    private fun hasEnoughStorage(): Boolean {
+        val availableBytes = runCatching { StatFs(filesDir.absolutePath).availableBytes }.getOrDefault(0L)
+        return availableBytes >= MIN_FREE_BYTES
     }
 
     private fun createMediaRecorder(): MediaRecorder {
@@ -417,7 +858,7 @@ class RecordingService : Service() {
         wakeLock = null
     }
 
-    private fun buildNotification(elapsedMillis: Long, paused: Boolean): Notification {
+    private fun buildNotification(elapsedMillis: Long, paused: Boolean, live: Boolean): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -441,13 +882,23 @@ class RecordingService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        val label = if (paused) "Paused" else "Recording"
+        val label = when {
+            isFinalizingLive -> "Finalizing"
+            paused -> "Paused"
+            live -> "Live"
+            else -> "Recording"
+        }
         val elapsedText = formatDuration(elapsedMillis / 1000.0)
+        val text = if (live && !liveStatus.isNullOrBlank()) {
+            liveStatus
+        } else {
+            statusNote ?: "Tap to return to Transcriber"
+        }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("$label · $elapsedText")
-            .setContentText(statusNote ?: "Tap to return to Transcriber")
+            .setContentText(text)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -474,6 +925,7 @@ class RecordingService : Service() {
 
     companion object {
         const val ACTION_START = "com.parthmule.transcriber.recording.START"
+        const val ACTION_START_LIVE = "com.parthmule.transcriber.recording.START_LIVE"
         const val ACTION_PAUSE = "com.parthmule.transcriber.recording.PAUSE"
         const val ACTION_RESUME = "com.parthmule.transcriber.recording.RESUME"
         const val ACTION_STOP = "com.parthmule.transcriber.recording.STOP"
@@ -483,6 +935,8 @@ class RecordingService : Service() {
         private const val NOTIFICATION_ID = 1002
         private const val SAMPLE_RATE_HZ = 44_100
         private const val BIT_RATE_BPS = 64_000
+        private const val LIVE_READ_SAMPLES = 1_600 // 100ms at 16 kHz
+        private const val LIVE_MAX_RETRIES = 2
         private const val TICK_INTERVAL_MILLIS = 100L
         private const val MIN_FREE_BYTES = 50L * 1024L * 1024L
         private const val MAX_WAKELOCK_MILLIS = 4L * 60L * 60L * 1000L
@@ -491,6 +945,13 @@ class RecordingService : Service() {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, RecordingService::class.java).apply { action = ACTION_START },
+            )
+        }
+
+        fun startLive(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, RecordingService::class.java).apply { action = ACTION_START_LIVE },
             )
         }
 

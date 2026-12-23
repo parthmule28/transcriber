@@ -11,6 +11,11 @@ data class ActiveRecordingState(
     val isPaused: Boolean,
     val statusNote: String? = null,
     val amplitudes: List<Float> = emptyList(),
+    val isLive: Boolean = false,
+    val isFinalizing: Boolean = false,
+    val liveTranscript: String = "",
+    val liveStatus: String? = null,
+    val completedSegments: Int = 0,
 )
 
 data class FinishedRecording(
@@ -18,6 +23,7 @@ data class FinishedRecording(
     val title: String,
     val audioPath: String,
     val durationSeconds: Double,
+    val alreadyTranscribed: Boolean = false,
 )
 
 internal fun normalizeAmplitude(maxAmplitude: Int): Float {
