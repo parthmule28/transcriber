@@ -9,6 +9,7 @@ A fast, simple Android audio transcriber powered by OpenRouter Speech-to-Text. B
 - **Resumable local history:** Runs inside an Android 15 `dataSync` Foreground Service with Room per-chunk checkpoints (resume without re-billing), instant cooperative cancel, in-app transcript editing, and **Copy / Save .txt / Share** as text, `.txt`, `.md` or `.srt`.
 - **Timestamps and speakers:** Shows when each paragraph was said and plays the recording from there. Nemotron and Scribe also label speakers, which you can rename.
 - **AI summary and translation:** On request, sends a transcript's text to a chat model you choose in Settings, with the same ZDR routing, and saves an overview, key points, action items, a suggested title or an English translation with the transcript.
+- **Ask AI:** Answers questions about a transcript, with times you can tap to play. The chat is saved with the transcript, and older messages are condensed to keep it cheap.
 - **Encrypted key storage:** Stores your OpenRouter API key encrypted with a hardware-backed AES-256-GCM key in Android Keystore.
 - **Update notices:** Checks this repository's latest GitHub release at most once a day (anonymously, no key or recording data sent) and opens the download in your browser.
 - **Share Sheet first:** Share a recording straight from Samsung Voice Recorder or WhatsApp into Transcriber — no hunting through folders.

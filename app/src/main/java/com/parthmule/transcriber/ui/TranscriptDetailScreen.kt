@@ -92,6 +92,7 @@ import com.parthmule.transcriber.service.AiNotice
 import com.parthmule.transcriber.service.AiTask
 import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
+import com.parthmule.transcriber.storage.TranscriptChatMessageEntity
 import com.parthmule.transcriber.storage.TranscriptEntity
 import java.io.File
 import java.io.IOException
@@ -114,6 +115,10 @@ internal fun TranscriptDetailScreen(
     isThisJobActive: Boolean,
     aiTask: AiTask?,
     aiNotice: AiNotice?,
+    /** Null until loaded. */
+    chatMessages: List<TranscriptChatMessageEntity>?,
+    chatQuestion: String?,
+    chatModelName: String,
     draft: TranscriptDraft,
     exportCache: ExportCache,
     /** Null until loaded, and empty for transcripts without timestamps. */
@@ -127,6 +132,10 @@ internal fun TranscriptDetailScreen(
     onRetranscribe: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
     onStartAi: (TranscriptEntity, AiTask) -> Unit,
+    /** Returns false if AI is not set up yet, after showing where to do it. */
+    onOpenChat: () -> Boolean,
+    onAsk: (TranscriptEntity, String) -> Unit,
+    onClearChat: (TranscriptEntity) -> Unit,
     onCancelAi: () -> Unit,
     onAiNoticeShown: () -> Unit,
 ) {
@@ -151,6 +160,7 @@ internal fun TranscriptDetailScreen(
     var fontSizeSp by rememberSaveable { mutableIntStateOf(17) }
 
     var showTranslation by rememberSaveable(transcript.id) { mutableStateOf(false) }
+    var chatOpen by rememberSaveable(transcript.id) { mutableStateOf(false) }
     var summaryExpanded by rememberSaveable(transcript.id) { mutableStateOf(true) }
 
     val translation = transcript.translatedText?.takeIf { it.isNotBlank() }
@@ -354,7 +364,8 @@ internal fun TranscriptDetailScreen(
     }
 
     LaunchedEffect(aiNotice) {
-        if (aiNotice == null) return@LaunchedEffect
+        // The chat shows its own, and keeps it with the question.
+        if (aiNotice == null || aiNotice.task == AiTask.CHAT) return@LaunchedEffect
         if (aiNotice.succeeded) {
             when (aiNotice.task) {
                 AiTask.SUMMARY -> summaryExpanded = true
@@ -373,6 +384,25 @@ internal fun TranscriptDetailScreen(
             onExport = ::shareFile,
             onShareText = ::shareText,
             onDismiss = { shareOpen = false },
+        )
+    }
+
+    if (chatOpen) {
+        TranscriptChatSheet(
+            messages = chatMessages,
+            question = chatQuestion,
+            isAnswering = aiTask == AiTask.CHAT,
+            error = aiNotice?.takeIf { it.task == AiTask.CHAT && !it.succeeded }?.message,
+            modelName = chatModelName,
+            durationSeconds = transcript.durationSeconds,
+            player = player,
+            onAsk = { question -> onAsk(transcript, question) },
+            onCancel = onCancelAi,
+            onClear = { onClearChat(transcript) },
+            onDismiss = {
+                chatOpen = false
+                if (aiTask == AiTask.CHAT) onCancelAi()
+            },
         )
     }
 
@@ -788,6 +818,7 @@ internal fun TranscriptDetailScreen(
                                 hasTranslation = translation != null,
                                 enabled = canChangeText,
                                 onStart = { task -> onStartAi(transcript, task) },
+                                onOpenChat = { chatOpen = onOpenChat() },
                                 onCancel = onCancelAi,
                             )
                         }

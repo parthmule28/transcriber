@@ -3,9 +3,11 @@ package com.parthmule.transcriber
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.SQLException
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,6 +44,7 @@ import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.audio.AudioChunkExtractor
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
+import com.parthmule.transcriber.data.CuratedChatModels
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
 import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.domain.SpeakerNames
@@ -59,6 +62,7 @@ import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
 import com.parthmule.transcriber.service.activeTranscriptIds
+import com.parthmule.transcriber.service.askTranscript
 import com.parthmule.transcriber.service.audioImporter
 import com.parthmule.transcriber.service.deleteInactiveTranscripts
 import com.parthmule.transcriber.service.importAudio
@@ -233,6 +237,7 @@ class MainActivity : ComponentActivity() {
                 val activeJob by TranscriptionServiceState.activeJob.collectAsStateWithLifecycle()
                 val aiTasks by transcriptAssistant.active.collectAsStateWithLifecycle()
                 val aiNotices by transcriptAssistant.notices.collectAsStateWithLifecycle()
+                val chatQuestions by transcriptAssistant.questions.collectAsStateWithLifecycle()
                 val activeRecordingId by remember {
                     RecordingServiceState.activeRecording
                         .map { it?.recordingId }
@@ -516,6 +521,12 @@ class MainActivity : ComponentActivity() {
                         val segments by remember(screen.jobId) {
                             transcriptStore.observeSegments(screen.jobId)
                         }.collectAsStateWithLifecycle(initialValue = null)
+                        val chatMessages by remember(screen.jobId) {
+                            transcriptStore.observeChatMessages(screen.jobId)
+                        }.collectAsStateWithLifecycle(initialValue = null)
+                        val chatModelName = remember(screen.jobId) {
+                            CuratedChatModels.byId(apiKeyStore.selectedChatModelId())?.displayName.orEmpty()
+                        }
                         val loaded = entity
                         if (loaded != null) {
                             TranscriptDetailScreen(
@@ -524,6 +535,9 @@ class MainActivity : ComponentActivity() {
                                 isThisJobActive = activeJob?.jobId == loaded.id,
                                 aiTask = aiTasks[loaded.id],
                                 aiNotice = aiNotices[loaded.id],
+                                chatMessages = chatMessages,
+                                chatQuestion = chatQuestions[loaded.id],
+                                chatModelName = chatModelName,
                                 draft = transcriptDraft,
                                 exportCache = exportCache,
                                 segments = segments,
@@ -626,6 +640,33 @@ class MainActivity : ComponentActivity() {
                                                 else ->
                                                     translateTranscript(transcriptStore, chatClient, apiKey, modelId, target.id)
                                             }
+                                        }
+                                    }
+                                },
+                                onOpenChat = {
+                                    val isReady = hasApiKey && zdrAcknowledged
+                                    if (!isReady) navigateTo(Screen.Settings)
+                                    isReady
+                                },
+                                onAsk = { target, question ->
+                                    val modelId = apiKeyStore.selectedChatModelId()
+                                    transcriptAssistant.ask(target.id, question) {
+                                        val apiKey = withContext(Dispatchers.IO) { apiKeyStore.loadKey() }
+                                        if (apiKey == null) {
+                                            AiNotice(AiTask.CHAT, false, OpenRouterException.InvalidKey().userMessage)
+                                        } else {
+                                            askTranscript(transcriptStore, chatClient, apiKey, modelId, target.id, question)
+                                        }
+                                    }
+                                },
+                                onClearChat = { target ->
+                                    scope.launch {
+                                        try {
+                                            transcriptAssistant.clearChat(target.id) {
+                                                withContext(Dispatchers.IO) { transcriptStore.clearChat(target.id) }
+                                            }
+                                        } catch (_: SQLException) {
+                                            Toast.makeText(this@MainActivity, "Could not clear the chat.", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 },

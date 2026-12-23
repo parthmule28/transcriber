@@ -39,7 +39,7 @@ import com.parthmule.transcriber.data.CuratedChatModels
 import com.parthmule.transcriber.domain.TranscriptSummaryContent
 import com.parthmule.transcriber.service.AiTask
 
-/** Starts summaries and translations; while one is running it can only be cancelled. */
+/** Starts summaries, translations and the chat; while one is running it can only be cancelled. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiActionChips(
@@ -48,6 +48,7 @@ internal fun AiActionChips(
     hasTranslation: Boolean,
     enabled: Boolean,
     onStart: (AiTask) -> Unit,
+    onOpenChat: () -> Unit,
     onCancel: () -> Unit,
 ) {
     @Composable
@@ -69,6 +70,12 @@ internal fun AiActionChips(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
+        AssistChip(
+            onClick = onOpenChat,
+            label = { Text("Ask AI") },
+            // A running question can be watched again, such as after shared audio opened Home.
+            enabled = runningTask == AiTask.CHAT || (enabled && runningTask == null),
+        )
         ActionChip(AiTask.SUMMARY, if (hasSummary) "Regenerate" else "Summarize", "Summarizing…")
         ActionChip(AiTask.TRANSLATION, if (hasTranslation) "Translate again" else "Translate to English", "Translating…")
         if (runningTask != null) {
