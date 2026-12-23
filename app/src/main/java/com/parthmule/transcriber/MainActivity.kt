@@ -5,10 +5,19 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.parthmule.transcriber.data.AndroidKeystoreCipher
+import com.parthmule.transcriber.data.ApiKeyStore
+import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
+import com.parthmule.transcriber.network.OpenRouterClient
 import com.parthmule.transcriber.ui.HomeScreen
+import com.parthmule.transcriber.ui.SettingsScreen
 import com.parthmule.transcriber.ui.theme.TranscriberTheme
 
 class MainActivity : ComponentActivity() {
@@ -19,15 +28,33 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         selectedAudioUri.value = extractSharedAudioUri(intent)
 
+        val apiKeyStore = ApiKeyStore(
+            prefs = SharedPreferencesKeyValueStore(this),
+            cipher = AndroidKeystoreCipher(),
+        )
+        val openRouterClient = OpenRouterClient()
+
         setContent {
             TranscriberTheme {
-                HomeScreen(
-                    sharedAudioUri = selectedAudioUri.value,
-                    onAudioSelected = { uri -> selectedAudioUri.value = uri },
-                    onOpenSettings = {
-                        // Wired in the OpenRouter API key & settings PR.
-                    },
-                )
+                var showingSettings by remember { mutableStateOf(false) }
+
+                BackHandler(enabled = showingSettings) {
+                    showingSettings = false
+                }
+
+                if (showingSettings) {
+                    SettingsScreen(
+                        apiKeyStore = apiKeyStore,
+                        apiClient = openRouterClient,
+                        onBack = { showingSettings = false },
+                    )
+                } else {
+                    HomeScreen(
+                        sharedAudioUri = selectedAudioUri.value,
+                        onAudioSelected = { uri -> selectedAudioUri.value = uri },
+                        onOpenSettings = { showingSettings = true },
+                    )
+                }
             }
         }
     }
