@@ -1,9 +1,12 @@
 package com.parthmule.transcriber.network
 
+import com.parthmule.transcriber.data.CuratedSttModels
+import com.parthmule.transcriber.domain.TranscriptSegmentData
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -100,6 +103,142 @@ class OpenRouterClientTest {
             .substringAfter("\r\n\r\n")
             .substringBefore("\r\n")
         assertEquals("hi", languagePart)
+    }
+
+    private suspend fun transcribe(model: String, client: OpenRouterClient = this.client) =
+        client.transcribeChunk("sk-or-v1-test", tempAudio, "audio/mp4", model)
+
+    private fun fieldsOf(request: RecordedRequest): Map<String, String> =
+        Regex("name=\"([^\"]+)\"\r\n(?:[^\r]+\r\n)*\r\n([^\r]*)").findAll(request.body.readUtf8())
+            .associate { it.groupValues[1] to it.groupValues[2] }
+
+    @Test
+    fun transcribeChunk_asksForTimestampsAndSpeakersWhereSupported() = runTest {
+        for (model in CuratedSttModels.ALL) {
+            server.enqueue(MockResponse().setBody("""{"text":"Hi"}"""))
+            transcribe(model.id)
+
+            val fields = fieldsOf(server.takeRequest())
+            assertEquals("verbose_json", fields["response_format"])
+            assertEquals("segment", fields["timestamp_granularities[]"])
+            assertEquals(model.id, if (model.supportsDiarization) "true" else null, fields["diarize"])
+            assertEquals("""{"zdr":true,"data_collection":"deny","sort":"price"}""", fields["provider"])
+        }
+    }
+
+    @Test
+    fun transcribeChunk_canLeaveSpeakersOut() = runTest {
+        server.enqueue(MockResponse().setBody("""{"text":"Hi"}"""))
+
+        transcribe("elevenlabs/scribe-v3", OpenRouterClient(server.url("/api/v1/").toString(), labelSpeakers = false))
+
+        val fields = fieldsOf(server.takeRequest())
+        assertEquals("verbose_json", fields["response_format"])
+        assertFalse("diarize" in fields)
+    }
+
+    @Test
+    fun transcribeChunk_parsesSegments() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {"text":"Hello there. Hi. Bye.","segments":[
+                  {"id":0,"start":0.0,"end":1.2,"text":" Hello there.","speaker":0},
+                  {"id":1,"start":1.5,"end":3,"text":"Hi.","speaker":1,"speaker_label":"speaker_1"},
+                  {"id":2,"start":3.5,"end":4,"text":"Bye.","speaker_id":"A"},
+                  {"id":3,"start":null,"end":5,"text":"broken"}, "junk"]}
+                """,
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                TranscriptSegmentData(0.0, 1.2, "Hello there.", "0"),
+                TranscriptSegmentData(1.5, 3.0, "Hi.", "1"),
+                TranscriptSegmentData(3.5, 4.0, "Bye.", "A"),
+            ),
+            transcribe("nvidia/nemotron-3.5-transcribe").segments,
+        )
+    }
+
+    @Test
+    fun transcribeChunk_readsSpeakersFromWords() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {"text":"Hello there. Hi.","segments":[{"id":0,"start":0,"end":3,"text":"Hello there. Hi."}],
+                 "words":[{"word":"Hello","start":0,"end":0.4,"speaker":0,"speaker_label":"speaker_0"},
+                          {"word":"(laughter)","start":0.4,"end":0.5,"speaker":3,"type":"audio_event"},
+                          {"word":"there.","start":0.5,"end":1,"speaker":0,"speaker_label":"speaker_0"},
+                          {"word":"Hi.","start":2,"end":2.5,"speaker":1,"speaker_label":"speaker_1"}]}
+                """,
+            ),
+        )
+
+        assertEquals(
+            listOf(TranscriptSegmentData(0.0, 1.0, "Hello there.", "0"), TranscriptSegmentData(2.0, 2.5, "Hi.", "1")),
+            transcribe("elevenlabs/scribe-v3").segments,
+        )
+    }
+
+    @Test
+    fun rejectedTimestamps_areRetriedOnceAsPlainJsonAndRemembered() = runTest {
+        server.enqueue(MockResponse().setResponseCode(400))
+        repeat(2) { server.enqueue(MockResponse().setBody("""{"text":"Plain"}""")) }
+
+        repeat(2) {
+            val result = transcribe("openai/whisper-large-v3")
+            assertEquals("Plain", result.text)
+            assertTrue(result.segments.isEmpty())
+        }
+
+        assertEquals("verbose_json", fieldsOf(server.takeRequest())["response_format"])
+        repeat(2) { assertPlain(fieldsOf(server.takeRequest())) }
+        assertEquals(3, server.requestCount)
+    }
+
+    private fun assertPlain(fields: Map<String, String>) {
+        assertTrue(fields.keys.none { it in setOf("response_format", "timestamp_granularities[]", "diarize") })
+        assertEquals("""{"zdr":true,"data_collection":"deny","sort":"price"}""", fields["provider"])
+    }
+
+    @Test
+    fun rejectedSpeakers_doNotCostLaterPartsTheirTimestamps() = runTest {
+        for (code in listOf(400, 404)) {
+            val client = OpenRouterClient(server.url("/api/v1/").toString())
+            server.enqueue(MockResponse().setResponseCode(code))
+            repeat(2) { server.enqueue(MockResponse().setBody("""{"text":"Hi"}""")) }
+
+            repeat(2) { assertEquals("Hi", transcribe("nvidia/nemotron-3.5-transcribe", client).text) }
+
+            assertEquals("true", fieldsOf(server.takeRequest())["diarize"])
+            assertPlain(fieldsOf(server.takeRequest()))
+            val later = fieldsOf(server.takeRequest())
+            assertEquals("verbose_json", later["response_format"])
+            assertFalse("diarize" in later)
+        }
+    }
+
+    @Test
+    fun unavailableModelWithoutSpeakers_isNotRetried() = runTest {
+        server.enqueue(MockResponse().setResponseCode(404))
+        val error = runCatching { transcribe("openai/whisper-large-v3") }.exceptionOrNull()
+        assertTrue(error is OpenRouterException.ModelUnavailable)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun audioRejectedTwice_isReportedAndNotRemembered() = runTest {
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(400)) }
+        server.enqueue(MockResponse().setBody("""{"text":"Fine"}"""))
+
+        val error = runCatching { transcribe("openai/whisper-large-v3") }.exceptionOrNull()
+        assertTrue(error is OpenRouterException.InvalidRequest)
+        assertEquals(2, server.requestCount)
+
+        transcribe("openai/whisper-large-v3")
+        repeat(2) { server.takeRequest() }
+        assertEquals("verbose_json", fieldsOf(server.takeRequest())["response_format"])
     }
 
     @Test
