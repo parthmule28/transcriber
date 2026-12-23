@@ -14,11 +14,45 @@ android {
         applicationId = "com.parthmule.transcriber"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = System.getenv("TRANSCRIBER_VERSION_CODE")?.toIntOrNull() ?: 100
+        versionName = System.getenv("TRANSCRIBER_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
 
         ndk {
             abiFilters += "arm64-v8a"
+        }
+    }
+
+    val releaseKeystorePath = System.getenv("TRANSCRIBER_KEYSTORE_PATH")
+    val releaseKeystorePassword = System.getenv("TRANSCRIBER_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("TRANSCRIBER_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("TRANSCRIBER_KEY_PASSWORD")
+    val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
+        !releaseKeystorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
