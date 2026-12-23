@@ -397,7 +397,6 @@ class RecordingService : Service() {
                                 } else {
                                     completedCosts[segIndex] = cost
                                 }
-                                store.saveChunk(id, segIndex, result.text, cost)
                                 val assembled = TranscriptAssembler.assemble(completedTexts)
                                 liveTranscript = assembled
                                 val doneCount = completedTexts.size
@@ -424,6 +423,8 @@ class RecordingService : Service() {
                                         updatedAtMillis = System.currentTimeMillis(),
                                     ),
                                 )
+                                // After the row: a kill in between must not leave a segment that looks like a full part.
+                                store.saveChunk(id, segIndex, result.text, cost)
                                 publishActiveStateAndNotification(updateNotif = true)
                                 success = true
                             } catch (cancelled: CancellationException) {
@@ -542,7 +543,7 @@ class RecordingService : Service() {
                         null
                     }
                     val errorMsg = fatalAuthError ?: if (failCount > 0) {
-                        "Some live segments could not upload. Audio is saved safely — tap Resume or Transcribe."
+                        "Some live segments could not upload. Audio is saved safely — tap Transcribe full recording to redo it from the audio."
                     } else {
                         null
                     }

@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.parthmule.transcriber.data.CuratedSttModels
+import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.domain.TranscriptAssembler
 import com.parthmule.transcriber.domain.TranscriptExporter
 import com.parthmule.transcriber.storage.ExportCache
@@ -200,6 +201,12 @@ fun TranscriptDetailScreen(
     val canRetry = transcript.status != JobStatus.COMPLETED.name &&
         transcript.status != JobStatus.RUNNING.name &&
         cachedAudioFile != null
+    val hasLiveSegments = cachedAudioFile != null && LiveRecording.hasLiveSegments(
+        audioFile = cachedAudioFile,
+        completedChunks = transcript.completedChunks,
+        totalChunks = transcript.totalChunks,
+        durationSeconds = transcript.durationSeconds,
+    )
 
     val paragraphs by produceState(
         initialValue = emptyList<String>(),
@@ -629,6 +636,11 @@ fun TranscriptDetailScreen(
                         if (canRetry) {
                             Button(
                                 onClick = {
+                                    if (hasLiveSegments) {
+                                        // Redoes and bills the whole recording, so confirm like Start over.
+                                        confirmRetranscribe = true
+                                        return@Button
+                                    }
                                     scope.launch {
                                         val edited = withContext(Dispatchers.Default) {
                                             TranscriptAssembler.isEdited(transcript.transcriptText, loadChunks())
@@ -640,19 +652,19 @@ fun TranscriptDetailScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    when {
-                                        transcript.status == JobStatus.RECORDED.name ->
-                                            "Transcribe now"
-                                        transcript.completedChunks > 0 ->
-                                            "Resume (${transcript.completedChunks}/${transcript.totalChunks} done)"
-                                        else ->
-                                            "Retry Transcription"
-                                    },
+                                    retryLabel(
+                                        status = transcript.status,
+                                        completedChunks = transcript.completedChunks,
+                                        totalChunks = transcript.totalChunks,
+                                        hasLiveSegments = hasLiveSegments,
+                                    ),
                                 )
                             }
                         }
 
+                        // The button above already starts live recordings over.
                         if (cachedAudioFile != null &&
+                            !(canRetry && hasLiveSegments) &&
                             canTranscribeFromScratch(transcript.status, transcript.completedChunks)
                         ) {
                             TextButton(

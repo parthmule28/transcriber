@@ -37,9 +37,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
+import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.network.OpenRouterClient
 import com.parthmule.transcriber.network.UpdateCheckResult
 import com.parthmule.transcriber.network.UpdateChecker
@@ -230,10 +232,15 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         JobStatus.CANCELLED.name
                                     }
+                                    val liveAudio = entity.cachedAudioPath?.let(::File)
+                                        ?.takeIf(LiveRecording::isLiveAudio)
+                                    if (liveAudio != null) {
+                                        runCatching { WavWriter.repairHeader(liveAudio) }
+                                    }
                                     transcriptStore.upsertTranscript(
                                         entity.copy(
                                             status = recoveredStatus,
-                                            errorMessage = "Interrupted previously. Tap Resume to continue.",
+                                            errorMessage = "Interrupted previously. Use the button below to continue.",
                                             updatedAtMillis = System.currentTimeMillis(),
                                         ),
                                     )
@@ -495,8 +502,17 @@ class MainActivity : ComponentActivity() {
                                         val cachedFile = target.cachedAudioPath?.let(::File)
                                         if (cachedFile != null && cachedFile.isFile) {
                                             scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    transcriptStore.deleteChunks(target.id)
+                                                // The job replaces live segments itself, once it has new text.
+                                                val hasLiveSegments = LiveRecording.hasLiveSegments(
+                                                    audioFile = cachedFile,
+                                                    completedChunks = target.completedChunks,
+                                                    totalChunks = target.totalChunks,
+                                                    durationSeconds = target.durationSeconds,
+                                                )
+                                                if (!hasLiveSegments) {
+                                                    withContext(Dispatchers.IO) {
+                                                        transcriptStore.deleteChunks(target.id)
+                                                    }
                                                 }
                                                 TranscriptionService.start(
                                                     context = this@MainActivity,

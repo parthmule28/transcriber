@@ -3,6 +3,7 @@ package com.parthmule.transcriber.audio
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -78,6 +79,42 @@ class WavWriterTest {
             assertEquals(expected[totalSamples - 1], pcm.getShort((totalSamples - 1) * 2))
         } finally {
             tempFile.delete()
+        }
+    }
+
+    @Test
+    fun repairHeader_restoresRecordingThatWasNeverClosed() {
+        val file = File.createTempFile("wav_crash_", ".wav")
+        val reference = File.createTempFile("wav_ok_", ".wav")
+        try {
+            WavWriter(reference).use { it.writeSamples(shortArrayOf(1, 2, 3, 4)) }
+            val expected = reference.readBytes()
+            file.writeBytes(ByteArray(WavWriter.HEADER_SIZE_BYTES) + expected.drop(WavWriter.HEADER_SIZE_BYTES))
+
+            WavWriter.repairHeader(file)
+
+            assertArrayEquals(expected, file.readBytes())
+        } finally {
+            file.delete()
+            reference.delete()
+        }
+    }
+
+    @Test
+    fun repairHeader_leavesOtherFilesUntouched() {
+        val valid = File.createTempFile("wav_ok_", ".wav")
+        val empty = File.createTempFile("wav_empty_", ".wav")
+        val other = File.createTempFile("other_", ".wav").apply { writeBytes(ByteArray(100) { 7 }) }
+        try {
+            WavWriter(valid).use { it.writeSamples(shortArrayOf(1, 2, 3)) }
+            for (file in listOf(valid, empty, other)) {
+                val before = file.readBytes()
+                WavWriter.repairHeader(file)
+                assertArrayEquals(before, file.readBytes())
+            }
+            WavWriter.repairHeader(File(valid.parentFile, "missing-${System.nanoTime()}.wav"))
+        } finally {
+            listOf(valid, empty, other).forEach { it.delete() }
         }
     }
 }
