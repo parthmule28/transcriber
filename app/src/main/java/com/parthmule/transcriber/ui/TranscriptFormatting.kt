@@ -2,6 +2,7 @@ package com.parthmule.transcriber.ui
 
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.storage.TranscriptSummary
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -208,4 +209,14 @@ internal fun retryLabel(
     hasLiveSegments -> "Transcribe full recording"
     completedChunks > 0 -> "Resume ($completedChunks/$totalChunks done)"
     else -> "Retry Transcription"
+}
+
+/** The Home list without rows shown elsewhere (the active job or recording) or awaiting deletion. */
+internal fun visibleTranscripts(
+    transcripts: List<TranscriptSummary>,
+    activeJobId: String?,
+    activeRecordingId: String?,
+    pendingDeleteIds: Set<String>,
+): List<TranscriptSummary> = transcripts.filterNot {
+    it.id == activeJobId || it.id == activeRecordingId || it.id in pendingDeleteIds
 }

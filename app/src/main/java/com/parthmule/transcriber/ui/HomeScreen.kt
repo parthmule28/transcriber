@@ -98,7 +98,7 @@ fun HomeScreen(
     hasApiKey: Boolean,
     zdrAcknowledged: Boolean,
     activeJob: ActiveJobState?,
-    isRecording: Boolean,
+    activeRecordingId: String?,
     transcripts: List<TranscriptSummary>,
     pendingDeleteIds: Set<String>,
     snackbarHostState: SnackbarHostState,
@@ -131,9 +131,9 @@ fun HomeScreen(
     var confirmDiscard by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val visibleTranscripts = remember(transcripts, activeJob?.jobId, pendingDeleteIds) {
-        val activeId = activeJob?.jobId
-        transcripts.filterNot { it.id == activeId || it.id in pendingDeleteIds }
+    val isRecording = activeRecordingId != null
+    val visibleTranscripts = remember(transcripts, activeJob?.jobId, activeRecordingId, pendingDeleteIds) {
+        visibleTranscripts(transcripts, activeJob?.jobId, activeRecordingId, pendingDeleteIds)
     }
     val visibleIdSet = remember(visibleTranscripts) { visibleTranscripts.map { it.id }.toSet() }
     val activeSelectedIds = remember(selectedIds, visibleIdSet) { selectedIds.intersect(visibleIdSet) }

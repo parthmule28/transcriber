@@ -479,6 +479,7 @@ fun TranscriptDetailScreen(
                                     menuOpen = false
                                     confirmDelete = true
                                 },
+                                enabled = !isThisJobActive,
                                 colors = MenuDefaults.itemColors(textColor = colors.error),
                             )
                         }

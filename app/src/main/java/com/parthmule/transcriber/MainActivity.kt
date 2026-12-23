@@ -38,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.parthmule.transcriber.audio.AudioChunkExtractor
-import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
@@ -50,12 +49,17 @@ import com.parthmule.transcriber.service.RecordingService
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
+import com.parthmule.transcriber.service.activeTranscriptIds
+import com.parthmule.transcriber.service.deleteInactiveTranscripts
+import com.parthmule.transcriber.service.recoverInterruptedJobs
 import com.parthmule.transcriber.service.recoverOrphanedRecordings
+import com.parthmule.transcriber.service.runRecovery
 import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
 import com.parthmule.transcriber.storage.TranscriptSummary
+import com.parthmule.transcriber.storage.copyImportedAudio
 import com.parthmule.transcriber.ui.HomeScreen
 import com.parthmule.transcriber.ui.SettingsScreen
 import com.parthmule.transcriber.ui.TranscriptDetailScreen
@@ -68,7 +72,6 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,6 +84,7 @@ private sealed interface Screen {
 
 class MainActivity : ComponentActivity() {
     private val selectedAudioUri = mutableStateOf<Uri?>(null)
+    private val sharedAudioArrived = mutableStateOf(false)
     private val transcriptDraft: TranscriptDraft by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -141,7 +145,8 @@ class MainActivity : ComponentActivity() {
                 var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
                 val homeSnackbarHostState = remember { SnackbarHostState() }
 
-                fun deleteWithUndo(ids: List<String>) {
+                fun deleteWithUndo(selectedIds: List<String>) {
+                    val ids = selectedIds - activeTranscriptIds()
                     if (ids.isEmpty()) return
                     val idSet = ids.toSet()
                     pendingDeleteIds = pendingDeleteIds + idSet
@@ -160,8 +165,8 @@ class MainActivity : ComponentActivity() {
                             pendingDeleteIds = pendingDeleteIds - idSet
                         } else {
                             withContext(NonCancellable + Dispatchers.IO) {
-                                val paths = transcriptStore.deleteTranscripts(ids)
-                                paths.forEach { File(it).delete() }
+                                // Checked again: a job may have started while Undo was showing.
+                                deleteInactiveTranscripts(transcriptStore, ids)
                                 exportCache.clear()
                             }
                             pendingDeleteIds = pendingDeleteIds - idSet
@@ -197,11 +202,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }.collectAsStateWithLifecycle(initialValue = emptyList())
                 val activeJob by TranscriptionServiceState.activeJob.collectAsStateWithLifecycle()
-                val isRecording by remember {
+                val activeRecordingId by remember {
                     RecordingServiceState.activeRecording
-                        .map { it != null }
+                        .map { it?.recordingId }
                         .distinctUntilChanged()
-                }.collectAsStateWithLifecycle(initialValue = false)
+                }.collectAsStateWithLifecycle(initialValue = null)
                 val lastFinishedRecording by RecordingServiceState.lastFinishedRecording.collectAsStateWithLifecycle()
                 val recordingError by RecordingServiceState.recordingError.collectAsStateWithLifecycle()
 
@@ -221,50 +226,25 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(Unit) {
-                    if (TranscriptionServiceState.activeJob.value == null &&
-                        RecordingServiceState.activeRecording.value == null
-                    ) {
-                        withContext(Dispatchers.IO) {
-                            val existing = transcriptStore.observeSummaries().first()
-                            for (summary in existing) {
-                                if (summary.status == JobStatus.RUNNING.name) {
-                                    val entity = transcriptStore.getTranscript(summary.id) ?: continue
-                                    val recoveredStatus = if (entity.completedChunks > 0) {
-                                        JobStatus.PARTIAL.name
-                                    } else {
-                                        JobStatus.CANCELLED.name
-                                    }
-                                    val liveAudio = entity.cachedAudioPath?.let(::File)
-                                        ?.takeIf(LiveRecording::isLiveAudio)
-                                    if (liveAudio != null) {
-                                        runCatching { WavWriter.repairHeader(liveAudio) }
-                                    }
-                                    transcriptStore.upsertTranscript(
-                                        entity.copy(
-                                            status = recoveredStatus,
-                                            errorMessage = "Interrupted previously. Use the button below to continue.",
-                                            updatedAtMillis = System.currentTimeMillis(),
-                                        ),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                LaunchedEffect(Unit) {
-                    withContext(Dispatchers.IO) {
-                        recoverOrphanedRecordings(
-                            store = transcriptStore,
-                            recordingsDir = File(filesDir, "recordings"),
-                            modelId = apiKeyStore.selectedModelId(),
-                            activeIds = {
-                                setOfNotNull(RecordingServiceState.activeRecording.value?.recordingId)
-                            },
-                            probeDurationSeconds = { file ->
-                                AudioChunkExtractor(this@MainActivity).probeDurationSeconds(Uri.fromFile(file))
+                    val recovered = withContext(Dispatchers.IO) {
+                        runRecovery(
+                            { recoverInterruptedJobs(transcriptStore) },
+                            {
+                                recoverOrphanedRecordings(
+                                    store = transcriptStore,
+                                    recordingsDir = File(filesDir, "recordings"),
+                                    modelId = apiKeyStore.selectedModelId(),
+                                    activeIds = ::activeTranscriptIds,
+                                    probeDurationSeconds = { file ->
+                                        AudioChunkExtractor(this@MainActivity).probeDurationSeconds(Uri.fromFile(file))
+                                    },
+                                )
                             },
                         )
+                    }
+                    if (!recovered) {
+                        statusError = "Could not recover interrupted recordings. Free up some storage, " +
+                            "then restart the app."
                     }
                 }
 
@@ -444,6 +424,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val showSharedAudio = sharedAudioArrived.value
+                LaunchedEffect(showSharedAudio) {
+                    if (showSharedAudio) {
+                        if (currentScreen == Screen.Settings) refreshSettingsState()
+                        navigateTo(Screen.Home)
+                        sharedAudioArrived.value = false
+                    }
+                }
+
                 BackHandler(enabled = currentScreen != Screen.Home) {
                     if (currentScreen == Screen.Settings) {
                         refreshSettingsState()
@@ -545,14 +534,11 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onDelete = { target ->
                                     scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            target.cachedAudioPath?.let { path ->
-                                                File(path).delete()
-                                            }
-                                            transcriptStore.deleteTranscript(target.id)
-                                            exportCache.clear()
+                                        val deleted = withContext(Dispatchers.IO) {
+                                            deleteInactiveTranscripts(transcriptStore, listOf(target.id))
+                                                .also { exportCache.clear() }
                                         }
-                                        navigateTo(Screen.Home)
+                                        if (deleted.isNotEmpty()) navigateTo(Screen.Home)
                                     }
                                 },
                             )
@@ -564,7 +550,7 @@ class MainActivity : ComponentActivity() {
                         hasApiKey = hasApiKey,
                         zdrAcknowledged = zdrAcknowledged,
                         activeJob = activeJob,
-                        isRecording = isRecording,
+                        activeRecordingId = activeRecordingId,
                         transcripts = transcripts,
                         pendingDeleteIds = pendingDeleteIds,
                         snackbarHostState = homeSnackbarHostState,
@@ -641,28 +627,15 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         extractSharedAudioUri(intent)?.let { uri ->
             selectedAudioUri.value = uri
+            // Never leave an unsaved edit; the shared file then waits on Home.
+            sharedAudioArrived.value = !transcriptDraft.isEditing
         }
     }
 
-    private fun copyAudioToPendingDir(uri: Uri): File? {
-        return try {
-            val pendingDir = File(filesDir, "pending").apply { mkdirs() }
-            val jobId = UUID.randomUUID().toString()
-            val destination = File(pendingDir, "$jobId.audio")
-            val input = contentResolver.openInputStream(uri) ?: return null
-            input.use { src ->
-                destination.outputStream().use { dst ->
-                    src.copyTo(dst)
-                }
-            }
-            destination.takeIf { it.length() > 0L } ?: run {
-                destination.delete()
-                null
-            }
-        } catch (_: Exception) {
-            null
+    private fun copyAudioToPendingDir(uri: Uri): File? =
+        copyImportedAudio(File(filesDir, "pending/${UUID.randomUUID()}.audio")) {
+            contentResolver.openInputStream(uri)
         }
-    }
 
     private fun extractSharedAudioUri(intent: Intent?): Uri? {
         if (intent?.action != Intent.ACTION_SEND) return null
