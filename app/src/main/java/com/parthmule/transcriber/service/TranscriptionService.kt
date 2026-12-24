@@ -25,6 +25,7 @@ import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
 import com.parthmule.transcriber.domain.AudioChunk
 import com.parthmule.transcriber.network.OpenRouterClient
+import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
 import java.io.File
@@ -158,11 +159,17 @@ class TranscriptionService : Service() {
                             prefs = SharedPreferencesKeyValueStore(this@TranscriptionService),
                             cipher = AndroidKeystoreCipher(),
                         )
-                        val apiKey = apiKeyStore.loadKey() ?: return@launch
+                        val apiKey = apiKeyStore.loadKey()
+                        val store = RoomTranscriptStore(
+                            TranscriptDatabase.getInstance(this@TranscriptionService).transcriptDao(),
+                        )
+                        if (apiKey == null) {
+                            RecordingServiceState.setError(OpenRouterException.InvalidKey().userMessage)
+                            failJobWithoutKey(store, jobId)
+                            return@launch
+                        }
                         val coordinator = TranscriptionCoordinator(
-                            store = RoomTranscriptStore(
-                                TranscriptDatabase.getInstance(this@TranscriptionService).transcriptDao(),
-                            ),
+                            store = store,
                             api = OpenRouterClient(),
                             audioPreparer = AndroidFileAudioPreparer(this@TranscriptionService),
                             tempRootDir = File(cacheDir, "transcriber_chunks"),

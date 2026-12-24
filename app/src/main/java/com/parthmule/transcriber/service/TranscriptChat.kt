@@ -14,11 +14,16 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-private const val CHAT_ANSWER_TOKENS = 4_000
+private const val CHAT_ANSWER_TOKENS = 8_000
+private const val CUT_OFF_ADVICE = "Ask a more specific question, or choose another model in Settings."
 
 /** 200 words can take 300 tokens in English and several times that in Hindi. */
 private const val COMPACTION_TOKENS = 1_000
 private const val REASONING_TOKENS = 2_000
+
+/** Reasoning counts towards the output limit, so models that cannot skip it need room for it. */
+private fun reasoningTokens(modelId: String): Int =
+    if (CuratedChatModels.byId(modelId)?.alwaysReasons == true) REASONING_TOKENS else 0
 
 /** Answers [question] about a transcript and saves both together, so no question is left without an answer. */
 internal suspend fun askTranscript(
@@ -52,19 +57,24 @@ internal suspend fun askTranscript(
         summary = transcript.summaryText,
     )
     val previousQuestion = messages.lastOrNull { it.role == "user" }?.content
-    val answer = api.completeWithRetry(
-        apiKey = apiKey,
-        modelId = modelId,
-        messages = TranscriptChatMemory.prompt(
-            context = TranscriptChatMemory.context(source, question, previousQuestion),
-            memory = memory,
-            recent = TranscriptChatMemory.recent(messages, memoryUpTo),
-            question = question,
-        ),
-        reasoningEffort = "low",
-        maxTokens = CHAT_ANSWER_TOKENS,
-        allowCutOff = true,
-    )
+    val answer = try {
+        // Without reasoning, which can use up the whole limit before the answer starts.
+        api.completeWithRetry(
+            apiKey = apiKey,
+            modelId = modelId,
+            messages = TranscriptChatMemory.prompt(
+                context = TranscriptChatMemory.context(source, question, previousQuestion),
+                memory = memory,
+                recent = TranscriptChatMemory.recent(messages, memoryUpTo),
+                question = question,
+            ),
+            reasoningEffort = "none",
+            maxTokens = CHAT_ANSWER_TOKENS + reasoningTokens(modelId),
+            allowCutOff = true,
+        )
+    } catch (_: OpenRouterException.IncompleteAnswer) {
+        return AiNotice(AiTask.CHAT, false, "The AI could not finish its answer. $CUT_OFF_ADVICE")
+    }
 
     val text = TranscriptChatMemory.cleanAnswer(answer.content)
     val now = nowMillis()
@@ -76,7 +86,7 @@ internal suspend fun askTranscript(
         TranscriptChatMessageEntity(
             jobId = jobId,
             role = "assistant",
-            content = if (answer.isCutOff) "$text…\n\n(This answer was cut off.)" else text,
+            content = if (answer.isCutOff) "$text…\n\n(This answer was cut off. $CUT_OFF_ADVICE)" else text,
             cost = if (null in costs) null else costs.filterNotNull().sum(),
             createdAtMillis = now,
         ),
@@ -104,12 +114,11 @@ private suspend fun compact(
     memory: String?,
     oldest: List<TranscriptChatMessageEntity>,
 ): ChatCompletionResult? = try {
-    val alwaysReasons = CuratedChatModels.byId(modelId)?.alwaysReasons == true
     api.completeWithRetry(
         apiKey = apiKey,
         modelId = modelId,
         messages = TranscriptChatMemory.compactionPrompt(memory, oldest),
-        maxTokens = if (alwaysReasons) COMPACTION_TOKENS + REASONING_TOKENS else COMPACTION_TOKENS,
+        maxTokens = COMPACTION_TOKENS + reasoningTokens(modelId),
         allowCutOff = true,
     )
 } catch (error: OpenRouterException) {

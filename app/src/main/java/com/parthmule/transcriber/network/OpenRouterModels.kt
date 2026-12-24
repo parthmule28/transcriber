@@ -34,13 +34,14 @@ data class ChatCompletionResult(
     val cachedTokens: Int?,
     val cost: Double?,
     val generationId: String?,
-    /** An output limit or content filter stopped the model, so [content] is incomplete or empty. */
+    /** The model did not say it finished, for example at an output limit, so [content] may be incomplete or empty. */
     val isCutOff: Boolean = false,
 )
 
 /**
  * Safe error hierarchy for OpenRouter requests. Error messages are static so
  * API keys and untrusted upstream response bodies can never leak into UI/logs.
+ * Each says what happened and what to do next, for transcription and AI tasks alike.
  */
 sealed class OpenRouterException(
     val userMessage: String,
@@ -49,67 +50,71 @@ sealed class OpenRouterException(
 ) : Exception(userMessage) {
 
     class InvalidKey : OpenRouterException(
-        userMessage = "The OpenRouter API key is invalid. Check it in Settings.",
+        userMessage = "The OpenRouter key is missing or no longer works. Enter it again in Settings.",
         statusCode = 401,
     )
 
     class InsufficientCredits : OpenRouterException(
-        userMessage = "The OpenRouter account or API key has insufficient credits.",
+        userMessage = "There is not enough OpenRouter credit left. Add credit or raise the key's limit at openrouter.ai, then try again.",
         statusCode = 402,
     )
 
     class InFlightBudget(
         retryAfterSeconds: Double? = null,
     ) : OpenRouterException(
-        userMessage = "OpenRouter temporarily held credits for active requests. Retrying shortly.",
+        userMessage = "OpenRouter is still busy with earlier work. Wait a minute, then try again.",
         statusCode = 402,
         retryAfterSeconds = retryAfterSeconds,
     )
 
     class Forbidden : OpenRouterException(
-        userMessage = "Request blocked by API key guardrails or account restrictions.",
+        userMessage = "OpenRouter did not allow this. Check the key's settings at openrouter.ai, or enter a different key in Settings.",
         statusCode = 403,
     )
 
     class ModelUnavailable : OpenRouterException(
-        userMessage = "No zero-retention provider offers this model for your API key. Choose another model in Settings.",
+        userMessage = "This AI model is not available privately right now. Try again later, or choose another model in Settings and start over.",
         statusCode = 404,
     )
 
     class RateLimited(
         retryAfterSeconds: Double? = null,
     ) : OpenRouterException(
-        userMessage = "OpenRouter is rate limiting requests. Retrying shortly.",
+        userMessage = "OpenRouter is busy right now. Wait a minute, then try again.",
         statusCode = 429,
         retryAfterSeconds = retryAfterSeconds,
     )
 
     class InvalidRequest(statusCode: Int = 400) : OpenRouterException(
-        userMessage = "OpenRouter rejected the request.",
+        userMessage = "OpenRouter could not process this. Try again, or choose another model in Settings and start over.",
         statusCode = statusCode,
     )
 
     class Timeout(statusCode: Int? = 408) : OpenRouterException(
-        userMessage = "The request timed out. It may still have been billed.",
+        userMessage = "This took too long and was stopped. It may still be billed. Check your internet connection, then try again.",
         statusCode = statusCode,
     )
 
-    class ProviderFailure(statusCode: Int) : OpenRouterException(
-        userMessage = "The model provider returned an error. Try again in a moment.",
+    class ProviderFailure(
+        statusCode: Int,
+        retryAfterSeconds: Double? = null,
+    ) : OpenRouterException(
+        userMessage = "The AI service had a problem. Wait a minute, then try again.",
         statusCode = statusCode,
+        retryAfterSeconds = retryAfterSeconds,
     )
 
     /** The model's answer was cut off or held nothing usable. */
     class IncompleteAnswer : OpenRouterException(
-        userMessage = "The AI model did not give a complete answer. Try again, or choose another model in Settings.",
+        userMessage = "The AI answer was not complete. Try again, or choose another model in Settings.",
     )
 
     /** Not from OpenRouter: this part of the recording could not be prepared for upload. */
     class UnreadableAudio : OpenRouterException(
-        userMessage = "Part of this audio could not be read. Resume to try it again.",
+        userMessage = "Part of this audio could not be read. Use the button below to try again.",
     )
 
     class NetworkFailure : OpenRouterException(
-        userMessage = "Could not reach OpenRouter. Check your internet connection.",
+        userMessage = "Could not reach OpenRouter. Check your Wi-Fi or mobile data, then try again.",
     )
 }
