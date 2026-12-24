@@ -200,4 +200,59 @@ class TranscriptMaintenanceTest {
     fun prune_withoutAPendingFolder_doesNothing() = runTest {
         pruneOrphanedImports(store, File(root, "missing"), { emptySet() })
     }
+
+    @Test
+    fun prune_keepsTheAudioOfCompletedImports() = runTest {
+        val pending = File(root, "pending").apply { mkdirs() }
+        val audio = File(pending, "import.audio").apply { writeText("audio") }
+        add("import", JobStatus.COMPLETED, audio = audio)
+        assertEquals(listOf(audio.absolutePath), store.getCachedAudioPaths())
+
+        pruneOrphanedImports(store, pending, { emptySet() })
+
+        assertEquals("audio", audio.readText())
+        assertEquals(audio.absolutePath, store.getTranscript("import")!!.cachedAudioPath)
+    }
+
+    @Test
+    fun removeAudio_keepsEverythingElse() = runTest {
+        val audio = add("done", JobStatus.COMPLETED, done = 4)
+        val other = add("other", JobStatus.COMPLETED)
+        store.upsertTranscript(store.getTranscript("done")!!.copy(transcriptText = "Text", summaryText = "Summary"))
+        val before = store.getTranscript("done")!!
+
+        assertTrue(removeTranscriptAudio(store, "done", { emptySet() }))
+
+        assertFalse(audio.exists())
+        assertTrue(other.exists())
+        assertEquals(before.copy(cachedAudioPath = null), store.getTranscript("done"))
+    }
+
+    @Test
+    fun removeAudio_leavesActiveTranscriptsAlone() = runTest {
+        val audio = add("job", JobStatus.COMPLETED)
+        assertFalse(removeTranscriptAudio(store, "job", { setOf("job") }))
+        assertTrue(audio.exists())
+        assertEquals(audio.absolutePath, store.getTranscript("job")!!.cachedAudioPath)
+    }
+
+    @Test
+    fun removeAudio_deletesTheFileFirstAndKeepsThePathIfThatFails() = runTest {
+        var existed: Boolean? = null
+        val audio = add("done", JobStatus.COMPLETED)
+        val checking = object : TranscriptStore by store {
+            override suspend fun clearAudioPath(id: String) {
+                existed = audio.exists()
+                store.clearAudioPath(id)
+            }
+        }
+        removeTranscriptAudio(checking, "done", { emptySet() })
+        assertEquals("recovery must not list a removed recording again", false, existed)
+
+        val undeletable = File(root, "folder.audio").apply { mkdirs() }
+        File(undeletable, "file").writeText("x")
+        add("stuck", JobStatus.COMPLETED, audio = undeletable)
+        assertFalse(removeTranscriptAudio(store, "stuck", { emptySet() }))
+        assertEquals(undeletable.absolutePath, store.getTranscript("stuck")!!.cachedAudioPath)
+    }
 }

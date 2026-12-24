@@ -87,6 +87,12 @@ interface TranscriptStore {
         ids.mapNotNull { getTranscript(it) }.sortedByDescending { it.createdAtMillis }
     suspend fun getCachedAudioPaths(): List<String> =
         observeTranscripts().first().mapNotNull { it.cachedAudioPath }
+
+    /** Forgets where the audio was, after its file is deleted. */
+    suspend fun clearAudioPath(id: String) {
+        val existing = getTranscript(id) ?: return
+        upsertTranscript(existing.copy(cachedAudioPath = null))
+    }
     suspend fun upsertTranscript(entity: TranscriptEntity)
     suspend fun deleteTranscript(id: String)
     suspend fun deleteTranscripts(ids: List<String>): List<String> {
@@ -177,6 +183,8 @@ class RoomTranscriptStore(
     }
 
     override suspend fun getCachedAudioPaths(): List<String> = dao.getCachedAudioPaths()
+
+    override suspend fun clearAudioPath(id: String) = dao.clearAudioPath(id)
 
     override suspend fun upsertTranscript(entity: TranscriptEntity) = dao.upsertTranscript(entity)
 

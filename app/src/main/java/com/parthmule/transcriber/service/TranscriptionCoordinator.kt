@@ -71,7 +71,7 @@ data class ActiveJobState(
 
 /**
  * Coordinates pipelined chunk extraction, OpenRouter transcription, Room checkpointing,
- * resume-without-rebilling, and cleanup of temporary/cached audio files.
+ * resume-without-rebilling, and cleanup of temporary audio files.
  */
 class TranscriptionCoordinator(
     private val store: TranscriptStore,
@@ -82,6 +82,7 @@ class TranscriptionCoordinator(
     private val delayFn: suspend (Long) -> Unit = ::delay,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
+    /** With [startOver], every part is transcribed again instead of only the missing ones. */
     suspend fun runJob(
         jobId: String,
         title: String,
@@ -89,6 +90,7 @@ class TranscriptionCoordinator(
         apiKey: String,
         modelId: String,
         language: String? = null,
+        startOver: Boolean = false,
         onProgress: (ActiveJobState) -> Unit = {},
     ): TranscriptEntity {
         val existingEntity = store.getTranscript(jobId)
@@ -106,10 +108,11 @@ class TranscriptionCoordinator(
         val fileToChunkIndex = ConcurrentHashMap<String, Int>()
         val missingCost = AtomicBoolean(false)
 
-        // Live segments cannot be resumed, only replaced. The live transcript stays saved until
-        // the first full part arrives, so an offline or cancelled attempt loses nothing.
-        var liveTranscript = existingEntity?.takeIf {
-            LiveRecording.hasLiveSegments(audioFile, it.completedChunks, it.totalChunks, it.durationSeconds)
+        // Live segments cannot be resumed, only replaced, like any transcript that is started over.
+        // What is replaced stays saved until the first new part arrives, so an offline or cancelled
+        // attempt loses nothing.
+        var replacedTranscript = existingEntity?.takeIf {
+            startOver || LiveRecording.hasLiveSegments(audioFile, it.completedChunks, it.totalChunks, it.durationSeconds)
         }
         val savePart = Mutex()
 
@@ -117,20 +120,25 @@ class TranscriptionCoordinator(
             status: JobStatus,
             errorMessage: String? = null,
             totalCost: Double? = null,
-            cachedAudioPath: String? = sourceAudioPath,
         ): TranscriptEntity {
             val text = TranscriptAssembler.assemble(completedText)
             // The summary and translation were paid for; keep them as long as they still fit the text.
             val unchanged = existingEntity?.takeIf { it.transcriptText == text }
-            val entity = liveTranscript?.copy(
+            // A finished transcript is still finished after a failed attempt to redo it.
+            val isKept = replacedTranscript?.status == JobStatus.COMPLETED.name && status != JobStatus.RUNNING
+            val entity = replacedTranscript?.copy(
                 title = title,
-                status = status.name,
-                errorMessage = errorMessage,
+                status = if (isKept) JobStatus.COMPLETED.name else status.name,
+                errorMessage = when {
+                    !isKept -> errorMessage
+                    status == JobStatus.CANCELLED -> null
+                    else -> errorMessage?.let { "The previous transcript was kept. $it" }
+                },
                 updatedAtMillis = nowMillis(),
             ) ?: TranscriptEntity(
                 id = jobId,
                 title = title,
-                cachedAudioPath = cachedAudioPath,
+                cachedAudioPath = sourceAudioPath,
                 durationSeconds = durationSeconds,
                 modelId = modelId,
                 status = status.name,
@@ -158,7 +166,7 @@ class TranscriptionCoordinator(
 
         /** The text is paid for and works without times, so failing here must not stop the job. */
         suspend fun saveSegments() {
-            // Until a full part arrives, the saved segments are those of the live transcript.
+            // Until a new part arrives, the saved segments are those of the replaced transcript.
             if (completedParts.isEmpty()) return
             try {
                 store.replaceSegments(jobId, TranscriptAssembler.assembleSegments(completedParts.values.toList()))
@@ -170,14 +178,14 @@ class TranscriptionCoordinator(
         }
 
         try {
-            var savedChunks = if (liveTranscript == null) store.getCompletedChunks(jobId) else emptyList()
+            var savedChunks = if (replacedTranscript == null) store.getCompletedChunks(jobId) else emptyList()
             if (LiveRecording.isLiveAudio(audioFile) && savedChunks.isNotEmpty() && durationSeconds > 0.0) {
                 val parts = ChunkPlanner.plan(durationSeconds)
                 savedChunks = savedChunks.filter { chunk ->
                     val part = parts.getOrNull(chunk.chunkIndex)
                     part != null && !LiveRecording.isTooShortForPart(chunk.text, part.durationSeconds)
                 }
-                if (savedChunks.isEmpty()) liveTranscript = existingEntity
+                if (savedChunks.isEmpty()) replacedTranscript = existingEntity
             }
             if (savedChunks.isNotEmpty()) speakerNamesJson = existingEntity?.speakerNamesJson
             for (chunk in savedChunks) {
@@ -240,13 +248,13 @@ class TranscriptionCoordinator(
                         val chunkIndex = fileToChunkIndex[audioFile.absolutePath]
                         if (chunkIndex != null) {
                             val cost = result.usage?.cost
-                            // Not cancellable: live segments must never be deleted without a replacement.
+                            // Not cancellable: replaced parts must never be deleted without a replacement.
                             withContext(NonCancellable) {
                                 savePart.withLock {
-                                    if (liveTranscript != null) store.deleteChunks(jobId)
+                                    if (replacedTranscript != null) store.deleteChunks(jobId)
                                     store.saveChunk(jobId, chunkIndex, result.text, cost)
                                     completedText[chunkIndex] = result.text
-                                    liveTranscript = null
+                                    replacedTranscript = null
                                     completedParts[chunkIndex] = ChunkSegmentsInput(
                                         spanByIndex.getValue(chunkIndex), result.text, result.segments,
                                     )
@@ -335,7 +343,7 @@ class TranscriptionCoordinator(
                 val isComplete = runReport.failedChunks.isEmpty() && completedText.size == totalChunks
                 val finalStatus = when {
                     isComplete -> JobStatus.COMPLETED
-                    completedText.isNotEmpty() || liveTranscript != null -> JobStatus.PARTIAL
+                    completedText.isNotEmpty() || replacedTranscript != null -> JobStatus.PARTIAL
                     else -> JobStatus.FAILED
                 }
                 val totalCost = if (isComplete && totalChunks > 0 && !missingCost.get()) {
@@ -344,21 +352,12 @@ class TranscriptionCoordinator(
                     null
                 }
                 val errorMessage = runReport.primaryError()?.userMessage
-                val keepSourceAudio = audioFile.parentFile?.name == "recordings"
-                val deleteSourceAudio = isComplete && !keepSourceAudio
 
                 // Also covers parts whose segments were lost when an earlier run was interrupted.
                 saveSegments()
 
-                // Save first: the audio is the only way to redo a transcript that was not stored.
-                val saved = saveProgress(
-                    status = finalStatus,
-                    errorMessage = errorMessage,
-                    totalCost = totalCost,
-                    cachedAudioPath = if (deleteSourceAudio) null else sourceAudioPath,
-                )
-                if (deleteSourceAudio) audioFile.delete()
-                return saved
+                // The audio stays, to play it, follow cited times and transcribe it again.
+                return saveProgress(status = finalStatus, errorMessage = errorMessage, totalCost = totalCost)
             }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
@@ -369,7 +368,7 @@ class TranscriptionCoordinator(
             val userMessage = (error as? OpenRouterException)?.userMessage
                 ?: error.message?.takeIf { it.isNotBlank() }
                 ?: "Could not prepare or transcribe this audio file."
-            val hasText = completedText.isNotEmpty() || liveTranscript != null
+            val hasText = completedText.isNotEmpty() || replacedTranscript != null
             return saveProgress(if (hasText) JobStatus.PARTIAL else JobStatus.FAILED, userMessage)
         } finally {
             jobTempDir.deleteRecursively()

@@ -71,7 +71,7 @@ private class RecordingTranscriptionApi(
 class TranscriptionCoordinatorTest {
 
     @Test
-    fun fullMultiChunkJob_savesCheckpointsAssemblesTextAndDeletesAudioCopy() = runTest {
+    fun fullMultiChunkJob_savesCheckpointsAssemblesTextAndKeepsAudioCopy() = runTest {
         val tempRoot = Files.createTempDirectory("coord_full_").toFile()
         val cachedAudio = File(tempRoot, "source.audio").apply { writeText("audio") }
         try {
@@ -106,8 +106,8 @@ class TranscriptionCoordinatorTest {
             assertEquals(2, result.completedChunks)
             assertEquals(2, result.totalChunks)
             assertEquals(0.003, result.totalCost!!, 0.00001)
-            assertNull(result.cachedAudioPath)
-            assertFalse(cachedAudio.exists())
+            assertEquals(cachedAudio.absolutePath, result.cachedAudioPath)
+            assertTrue("needed to play it and to transcribe it again", cachedAudio.exists())
             assertEquals(2, store.getCompletedChunks("job-1").size)
         } finally {
             tempRoot.deleteRecursively()
@@ -369,7 +369,7 @@ class TranscriptionCoordinatorTest {
 
             diskFull = false
             assertEquals(JobStatus.COMPLETED.name, run(store, FakeAudioPreparer(560.0)).status)
-            assertFalse(audio.exists())
+            assertTrue(audio.exists())
         }
     }
 
@@ -645,5 +645,51 @@ class TranscriptionCoordinatorTest {
 
         assertEquals("They asked who.", again.chatMemorySummary)
         assertEquals(6L, again.chatMemoryUpToMessageId)
+    }
+
+    private suspend fun InMemoryTranscriptStore.startOver(
+        audio: File,
+        answer: suspend (Int) -> ChunkTranscriptionResult,
+    ) = TranscriptionCoordinator(
+        store = this, api = RecordingTranscriptionApi { answer(it) }, audioPreparer = FakeAudioPreparer(560.0),
+        tempRootDir = File(audio.parentFile, "again"), initialConcurrency = 1, delayFn = {},
+    ).runJob("job", "Call", audio, "sk-or-v1-test", "nvidia/nemotron-3.5-transcribe", startOver = true)
+
+    @Test
+    fun startingOver_keepsAFinishedTranscriptUntilTheFirstNewPart() = runTest {
+        val store = InMemoryTranscriptStore()
+        withImportedAudio { audio, run ->
+            run(store, FakeAudioPreparer(560.0))
+            store.updateTranscriptText("job", "Edited text.")
+            val finished = store.getTranscript("job")!!.copy(summaryText = "Paid for")
+            store.upsertTranscript(finished)
+            val parts = store.getCompletedChunks("job")
+            fun TranscriptEntity.ignoringTimeAndError() = copy(updatedAtMillis = 0, errorMessage = null)
+
+            val failed = store.startOver(audio) { throw OpenRouterException.InvalidKey() }
+            assertEquals(finished.ignoringTimeAndError(), failed.ignoringTimeAndError())
+            assertEquals(
+                "The previous transcript was kept. " + OpenRouterException.InvalidKey().userMessage,
+                failed.errorMessage,
+            )
+
+            runCatching { store.startOver(audio) { throw CancellationException("user cancelled") } }
+            val cancelled = store.getTranscript("job")!!
+            assertEquals(finished.ignoringTimeAndError(), cancelled.ignoringTimeAndError())
+            assertNull("the user knows", cancelled.errorMessage)
+            assertEquals(parts, store.getCompletedChunks("job"))
+
+            val asked = mutableListOf<Int>()
+            val redone = store.startOver(audio) { index ->
+                if (asked.isEmpty()) assertEquals("Edited text.", store.getTranscript("job")!!.transcriptText)
+                asked += index
+                ChunkTranscriptionResult("New part$index.", TranscriptionUsage(300.0, 0.001), "g$index")
+            }
+            assertEquals("finished parts are not reused", listOf(0, 1), asked)
+            assertEquals("New part0. New part1.", redone.transcriptText)
+            assertEquals(JobStatus.COMPLETED.name, redone.status)
+            assertEquals("nvidia/nemotron-3.5-transcribe", redone.modelId)
+            assertNull(redone.summaryText)
+        }
     }
 }

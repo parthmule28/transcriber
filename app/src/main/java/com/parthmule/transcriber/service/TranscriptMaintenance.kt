@@ -28,6 +28,23 @@ internal suspend fun deleteInactiveTranscripts(
     return inactive
 }
 
+/**
+ * Frees the space the audio takes and keeps the transcript. Returns false, changing nothing, if
+ * the transcript is in use or its file cannot be deleted.
+ */
+internal suspend fun removeTranscriptAudio(
+    store: TranscriptStore,
+    id: String,
+    activeIds: () -> Set<String> = ::activeTranscriptIds,
+): Boolean {
+    if (id in activeIds()) return false
+    val audio = store.getTranscript(id)?.cachedAudioPath?.let(::File) ?: return true
+    // Audio first, as in deleteInactiveTranscripts.
+    if (!audio.delete() && audio.exists()) return false
+    store.clearAudioPath(id)
+    return true
+}
+
 /** Makes jobs that were running when the app died resumable, leaving the active ones alone. */
 internal suspend fun recoverInterruptedJobs(
     store: TranscriptStore,

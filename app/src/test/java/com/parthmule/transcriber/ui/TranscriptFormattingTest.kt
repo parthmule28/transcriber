@@ -273,4 +273,13 @@ class TranscriptFormattingTest {
         assertEquals("$0.0000", formatCost(0.0))
         assertEquals("$0.12", formatCost(0.12))
     }
+
+    @Test
+    fun fileSizes_areShownInMegabytes() {
+        assertEquals("under 0.1 MB", formatMegabytes(20_000))
+        assertEquals("0.1 MB", formatMegabytes(100_000))
+        assertEquals("4.3 MB", formatMegabytes(4_260_000))
+        assertEquals("173 MB", formatMegabytes(172_800_000))
+        assertEquals("1382 MB", formatMegabytes(1_382_400_000))
+    }
 }

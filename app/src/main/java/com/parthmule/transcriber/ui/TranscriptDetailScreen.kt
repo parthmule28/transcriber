@@ -94,6 +94,7 @@ import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptChatMessageEntity
 import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.storage.isImportedAudio
 import java.io.File
 import java.io.IOException
 import java.text.NumberFormat
@@ -130,6 +131,7 @@ internal fun TranscriptDetailScreen(
     onRenameSpeaker: (TranscriptEntity, String, String) -> Unit,
     onRetry: (TranscriptEntity) -> Unit,
     onRetranscribe: (TranscriptEntity) -> Unit,
+    onRemoveAudio: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
     onStartAi: (TranscriptEntity, AiTask) -> Unit,
     /** Returns false if AI is not set up yet, after showing where to do it. */
@@ -148,6 +150,7 @@ internal fun TranscriptDetailScreen(
 
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmRemoveAudio by remember { mutableStateOf(false) }
     var confirmRetranscribe by remember { mutableStateOf(false) }
     var shareOpen by remember { mutableStateOf(false) }
     var confirmResume by remember { mutableStateOf(false) }
@@ -495,6 +498,40 @@ internal fun TranscriptDetailScreen(
         )
     }
 
+    if (confirmRemoveAudio && cachedAudioFile != null) {
+        val size = remember(cachedAudioFile) { formatMegabytes(cachedAudioFile.length()) }
+        val source = if (isImportedAudio(cachedAudioFile)) {
+            "This is the app's own copy, so the file you added stays where it is."
+        } else {
+            "This recording exists only in this app and cannot be brought back."
+        }
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAudio = false },
+            title = { Text("Remove audio?") },
+            text = {
+                Text(
+                    "This frees $size. The transcript, summary and chat stay, but you can no longer play the audio " +
+                        "or transcribe it again. $source",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoveAudio = false
+                        onRemoveAudio(transcript)
+                    },
+                ) {
+                    Text("Remove", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveAudio = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -604,6 +641,16 @@ internal fun TranscriptDetailScreen(
                                         draft.start(transcript.id, transcript.transcriptText, cursor)
                                     },
                                     enabled = canChangeText,
+                                )
+                            }
+                            if (cachedAudioFile != null && transcript.status == JobStatus.COMPLETED.name) {
+                                DropdownMenuItem(
+                                    text = { Text("Remove audio") },
+                                    onClick = {
+                                        menuOpen = false
+                                        confirmRemoveAudio = true
+                                    },
+                                    enabled = !isThisJobActive,
                                 )
                             }
                             DropdownMenuItem(

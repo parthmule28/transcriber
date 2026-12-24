@@ -46,7 +46,6 @@ import com.parthmule.transcriber.data.AndroidKeystoreCipher
 import com.parthmule.transcriber.data.ApiKeyStore
 import com.parthmule.transcriber.data.CuratedChatModels
 import com.parthmule.transcriber.data.SharedPreferencesKeyValueStore
-import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.domain.SpeakerNames
 import com.parthmule.transcriber.network.OpenRouterChatClient
 import com.parthmule.transcriber.network.OpenRouterClient
@@ -69,12 +68,14 @@ import com.parthmule.transcriber.service.importAudio
 import com.parthmule.transcriber.service.pruneOrphanedImports
 import com.parthmule.transcriber.service.recoverInterruptedJobs
 import com.parthmule.transcriber.service.recoverOrphanedRecordings
+import com.parthmule.transcriber.service.removeTranscriptAudio
 import com.parthmule.transcriber.service.runRecovery
 import com.parthmule.transcriber.service.summarizeTranscript
 import com.parthmule.transcriber.service.transcriptAssistant
 import com.parthmule.transcriber.service.translateTranscript
 import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
+import com.parthmule.transcriber.storage.IMPORTS_FOLDER
 import com.parthmule.transcriber.storage.RoomTranscriptStore
 import com.parthmule.transcriber.storage.TranscriptDatabase
 import com.parthmule.transcriber.storage.TranscriptSummary
@@ -286,7 +287,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     val recovered = withContext(Dispatchers.IO) {
                         runRecovery(
-                            { pruneOrphanedImports(transcriptStore, File(filesDir, "pending")) },
+                            { pruneOrphanedImports(transcriptStore, File(filesDir, IMPORTS_FOLDER)) },
                             { recoverInterruptedJobs(transcriptStore) },
                             {
                                 recoverOrphanedRecordings(
@@ -527,7 +528,9 @@ class MainActivity : ComponentActivity() {
                         val chatModelName = remember(screen.jobId) {
                             CuratedChatModels.byId(apiKeyStore.selectedChatModelId())?.displayName.orEmpty()
                         }
-                        val loaded = entity
+                        // Until the new one loads this is the previous transcript, whose open dialogs
+                        // must not carry over.
+                        val loaded = entity?.takeIf { it.id == screen.jobId }
                         if (loaded != null) {
                             TranscriptDetailScreen(
                                 transcript = loaded,
@@ -592,27 +595,28 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         val cachedFile = target.cachedAudioPath?.let(::File)
                                         if (cachedFile != null && cachedFile.isFile) {
-                                            scope.launch {
-                                                // The job replaces live segments itself, once it has new text.
-                                                val hasLiveSegments = LiveRecording.hasLiveSegments(
-                                                    audioFile = cachedFile,
-                                                    completedChunks = target.completedChunks,
-                                                    totalChunks = target.totalChunks,
-                                                    durationSeconds = target.durationSeconds,
-                                                )
-                                                if (!hasLiveSegments) {
-                                                    withContext(Dispatchers.IO) {
-                                                        transcriptStore.deleteChunks(target.id)
-                                                    }
-                                                }
-                                                TranscriptionService.start(
-                                                    context = this@MainActivity,
-                                                    jobId = target.id,
-                                                    title = target.title,
-                                                    audioFile = cachedFile,
-                                                )
-                                                navigateTo(Screen.Home)
+                                            TranscriptionService.start(
+                                                context = this@MainActivity,
+                                                jobId = target.id,
+                                                title = target.title,
+                                                audioFile = cachedFile,
+                                                startOver = true,
+                                            )
+                                            navigateTo(Screen.Home)
+                                        }
+                                    }
+                                },
+                                onRemoveAudio = { target ->
+                                    scope.launch {
+                                        val removed = try {
+                                            withContext(Dispatchers.IO) {
+                                                removeTranscriptAudio(transcriptStore, target.id)
                                             }
+                                        } catch (_: SQLException) {
+                                            false
+                                        }
+                                        if (!removed) {
+                                            Toast.makeText(this@MainActivity, "Could not remove the audio.", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 },
@@ -717,7 +721,7 @@ class MainActivity : ComponentActivity() {
                                 importAudio(
                                     import = import,
                                     store = transcriptStore,
-                                    pendingDir = File(appContext.filesDir, "pending"),
+                                    pendingDir = File(appContext.filesDir, IMPORTS_FOLDER),
                                     modelId = modelId,
                                     openInput = { appContext.contentResolver.openInputStream(uri) },
                                     probeDurationSeconds = { file ->
