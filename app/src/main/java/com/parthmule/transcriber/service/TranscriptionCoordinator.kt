@@ -22,6 +22,7 @@ import com.parthmule.transcriber.storage.TranscriptStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -321,7 +322,7 @@ class TranscriptionCoordinator(
                         is ChunkEvent.Started ->
                             "Transcribing part ${event.index + 1} of $totalChunks…"
                         is ChunkEvent.Retrying ->
-                            "Part ${event.index + 1} retrying in ${event.delaySeconds.toInt()}s…"
+                            "Part ${event.index + 1} retrying in ${ceil(event.delaySeconds).toInt().coerceAtLeast(1)}s…"
                         is ChunkEvent.Completed ->
                             "Done ${completedText.size} of $totalChunks parts"
                         is ChunkEvent.Failed ->

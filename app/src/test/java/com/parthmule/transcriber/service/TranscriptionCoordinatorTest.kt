@@ -692,4 +692,29 @@ class TranscriptionCoordinatorTest {
             assertNull(redone.summaryText)
         }
     }
+
+    @Test
+    fun retryCountdown_neverShowsZeroSeconds() = runTest {
+        val root = Files.createTempDirectory("coord_retry_").toFile()
+        try {
+            val waits = ArrayDeque(listOf(0.2, 1.2, 3.0))
+            val lines = mutableListOf<String>()
+            TranscriptionCoordinator(
+                store = InMemoryTranscriptStore(),
+                api = RecordingTranscriptionApi {
+                    waits.removeFirstOrNull()?.let { throw OpenRouterException.RateLimited(retryAfterSeconds = it) }
+                    ChunkTranscriptionResult("Done.", TranscriptionUsage(60.0, 0.001), "g")
+                },
+                audioPreparer = FakeAudioPreparer(60.0), tempRootDir = File(root, "chunks"), delayFn = {},
+            ).runJob("job", "Call", File(root, "a.audio").apply { writeText("audio") }, "key", "openai/whisper-large-v3-turbo") {
+                lines += it.statusLine
+            }
+            assertEquals(
+                listOf("Part 1 retrying in 1s…", "Part 1 retrying in 2s…", "Part 1 retrying in 3s…"),
+                lines.filter { "retrying" in it },
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
