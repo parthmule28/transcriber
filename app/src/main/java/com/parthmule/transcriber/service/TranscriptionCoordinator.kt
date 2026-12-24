@@ -321,8 +321,15 @@ class TranscriptionCoordinator(
                     val statusLine = when (event) {
                         is ChunkEvent.Started ->
                             "Transcribing part ${event.index + 1} of $totalChunks…"
-                        is ChunkEvent.Retrying ->
-                            "Part ${event.index + 1} retrying in ${ceil(event.delaySeconds).toInt().coerceAtLeast(1)}s…"
+                        is ChunkEvent.Retrying -> {
+                            val reason = when (event.error) {
+                                is OpenRouterException.NetworkFailure -> "No internet"
+                                is OpenRouterException.ProviderFailure -> "Service error"
+                                else -> "OpenRouter busy"
+                            }
+                            val wait = ceil(event.delaySeconds).toInt().coerceAtLeast(1)
+                            "$reason — retrying part ${event.index + 1} in ${wait}s…"
+                        }
                         is ChunkEvent.Completed ->
                             "Done ${completedText.size} of $totalChunks parts"
                         is ChunkEvent.Failed ->

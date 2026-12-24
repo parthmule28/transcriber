@@ -80,7 +80,7 @@ class TranscriptChatTest {
         assertTrue(ask(api).succeeded)
 
         val request = api.requests.single()
-        assertEquals("low", request.effort)
+        assertEquals("reasoning would use up the answer limit", "none", request.effort)
         assertTrue("credit is held for the limit", request.maxTokens!! in 1_000..8_000)
         assertTrue("[00:05] Ravi: Hello Asha." in request.messages[1].content)
         assertEquals("When is it due?", request.messages.last().content)
@@ -139,7 +139,7 @@ class TranscriptChatTest {
         val api = FakeChatApi { result("ok") }
         ask(api)
         ask(api, model = "z-ai/glm-5.3-flash")
-        assertEquals(listOf<Int?>(4_000, 6_000), api.requests.map { it.maxTokens })
+        assertEquals(listOf<Int?>(8_000, 10_000), api.requests.map { it.maxTokens })
     }
 
     @Test
@@ -174,10 +174,12 @@ class TranscriptChatTest {
     fun cutOffAnswer_isKeptAndMarked() = runTest {
         save()
         assertTrue(ask(FakeChatApi { result("The bill is", isCutOff = true) }).succeeded)
-        assertEquals("The bill is…\n\n(This answer was cut off.)", store.getChatMessages("job-1").last().content)
+        val advice = "Ask a more specific question, or choose another model in Settings."
+        assertEquals("The bill is…\n\n(This answer was cut off. $advice)", store.getChatMessages("job-1").last().content)
 
         val empty = ask(FakeChatApi { result(" ", isCutOff = true) })
-        assertEquals(OpenRouterException.IncompleteAnswer().userMessage, empty.message)
+        assertFalse(empty.succeeded)
+        assertEquals("The AI could not finish its answer. $advice", empty.message)
         assertEquals(2, store.getChatMessages("job-1").size)
     }
 

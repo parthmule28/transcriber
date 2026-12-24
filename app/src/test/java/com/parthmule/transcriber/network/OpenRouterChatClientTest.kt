@@ -1,5 +1,6 @@
 package com.parthmule.transcriber.network
 
+import android.util.Log
 import com.parthmule.transcriber.data.CuratedChatModels
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
@@ -26,12 +27,19 @@ class OpenRouterChatClientTest {
     private lateinit var server: MockWebServer
     private lateinit var client: OpenRouterChatClient
     private val logged = mutableListOf<String>()
+    private val logPriorities = mutableListOf<Int>()
 
     @Before
     fun setUp() {
         server = MockWebServer()
         server.start()
-        client = OpenRouterChatClient(baseUrl = server.url("/api/v1/").toString(), log = { logged += it })
+        client = OpenRouterChatClient(
+            baseUrl = server.url("/api/v1/").toString(),
+            log = { priority, line ->
+                logPriorities += priority
+                logged += line
+            },
+        )
     }
 
     @After
@@ -290,6 +298,16 @@ class OpenRouterChatClientTest {
     fun unreadableAnswer_logsItsGenerationId() = runTest {
         errorFor(MockResponse().setHeader("X-Generation-Id", "gen-3").setBody("not json"))
         assertTrue(logged.last(), "status=200" in logged.last() && "genId=gen-3" in logged.last())
+    }
+
+    @Test
+    fun cutOffAnswersAndErrors_areLoggedAsWarnings() = runTest {
+        server.enqueue(answer("Whole"))
+        server.enqueue(answer("Half", finish = "length"))
+        repeat(2) { complete() }
+        errorFor(MockResponse().setResponseCode(500))
+        errorFor(MockResponse().setBody("not json"))
+        assertEquals(listOf(Log.INFO, Log.WARN, Log.WARN, Log.WARN), logPriorities)
     }
 
     @Test

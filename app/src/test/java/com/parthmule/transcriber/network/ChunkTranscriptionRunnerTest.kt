@@ -3,9 +3,11 @@ package com.parthmule.transcriber.network
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +36,7 @@ private class FakeTranscriptionApi(
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ChunkTranscriptionRunnerTest {
 
     @Test
@@ -415,6 +418,47 @@ class ChunkTranscriptionRunnerTest {
 
         assertEquals(1, uploadsOfPartOne)
         assertTrue(report.primaryError() is OpenRouterException.InvalidKey)
+    }
+
+    @Test
+    fun stayingOffline_stopsTheJobInsteadOfRetryingEveryPart() = runTest {
+        val uploads = ConcurrentHashMap<Int, AtomicInteger>()
+        val report = ChunkTranscriptionRunner(
+            api = FakeTranscriptionApi { index ->
+                uploads.computeIfAbsent(index) { AtomicInteger(0) }.incrementAndGet()
+                throw OpenRouterException.NetworkFailure()
+            },
+        ).run("key", "model", (0..23).map { PreparedChunk(it, File("chunk_$it.m4a"), "audio/mp4") })
+
+        assertEquals("only the two parts already started", setOf(0, 1), uploads.keys.toSet())
+        assertEquals("all retries of one part", 14_000L, currentTime)
+        assertTrue(report.fatalError is OpenRouterException.NetworkFailure)
+        assertFalse(report.isComplete)
+    }
+
+    @Test
+    fun connectionThatReturnsWithinTheRetries_finishesTheJob() = runTest {
+        val report = ChunkTranscriptionRunner(
+            api = FakeTranscriptionApi { index ->
+                if (currentTime < 14_000L) throw OpenRouterException.NetworkFailure()
+                ChunkTranscriptionResult("Part $index.", TranscriptionUsage(10.0, 0.001), "g$index")
+            },
+        ).run("key", "model", (0..5).map { PreparedChunk(it, File("chunk_$it.m4a"), "audio/mp4") })
+
+        assertTrue(report.isComplete)
+    }
+
+    @Test
+    fun serverErrorsOnOnePart_doNotStopTheOthers() = runTest {
+        val report = ChunkTranscriptionRunner(
+            api = FakeTranscriptionApi { index ->
+                if (index == 0) throw OpenRouterException.ProviderFailure(503)
+                ChunkTranscriptionResult("Part $index.", TranscriptionUsage(10.0, 0.001), "g$index")
+            },
+        ).run("key", "model", (0..5).map { PreparedChunk(it, File("chunk_$it.m4a"), "audio/mp4") })
+
+        assertNull(report.fatalError)
+        assertEquals((1..5).toSet(), report.completedChunks.keys)
     }
 
     @Test

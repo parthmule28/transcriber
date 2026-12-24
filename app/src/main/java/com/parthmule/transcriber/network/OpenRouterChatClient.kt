@@ -33,7 +33,9 @@ interface ChatApi {
 class OpenRouterChatClient(
     baseUrl: String = OpenRouterClient.DEFAULT_BASE_URL,
     httpClient: OkHttpClient = defaultHttpClient(),
-    private val log: (String) -> Unit = { line -> runCatching { Log.i(TAG, line) } },
+    private val log: (priority: Int, line: String) -> Unit = { priority, line ->
+        runCatching { Log.println(priority, TAG, line) }
+    },
 ) : ChatApi {
 
     private val url = baseUrl.trimEnd('/') + "/chat/completions"
@@ -87,7 +89,9 @@ class OpenRouterChatClient(
             .build()
         val startMs = System.currentTimeMillis()
         var metadata: ResponseMetadata? = null
-        fun logEnd(outcome: String) = log(
+        // Some phones hide everything below a warning.
+        fun logEnd(outcome: String, isProblem: Boolean) = log(
+            if (isProblem) Log.WARN else Log.INFO,
             listOfNotNull(
                 "chat $outcome model=$model", metadata?.toLog(), "elapsedMs=${System.currentTimeMillis() - startMs}",
             ).joinToString(" "),
@@ -99,10 +103,10 @@ class OpenRouterChatClient(
             val root = http.parseObject(bodyText)
             val answer = ResponseMetadata(root, generationId).also { metadata = it }
             val result = parse(root, answer)
-            logEnd("ok")
+            logEnd("ok", isProblem = result.isCutOff)
             return result
         } catch (e: OpenRouterException) {
-            logEnd("err status=${e.statusCode} type=${e.javaClass.simpleName}")
+            logEnd("err status=${e.statusCode} type=${e.javaClass.simpleName}", isProblem = true)
             throw e
         }
     }

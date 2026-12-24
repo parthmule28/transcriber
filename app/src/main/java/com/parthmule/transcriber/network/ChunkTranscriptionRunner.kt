@@ -31,7 +31,7 @@ sealed interface ChunkEvent {
         val total: Int,
         val attempt: Int,
         val delaySeconds: Double,
-        val statusCode: Int?,
+        val error: OpenRouterException,
     ) : ChunkEvent
     data class Completed(val index: Int, val total: Int, val partialTranscript: String) : ChunkEvent
     data class Failed(val index: Int, val total: Int, val error: OpenRouterException) : ChunkEvent
@@ -64,6 +64,7 @@ data class ChunkRunReport(
  *   or `429` rate limits.
  * - Lost connections and `5xx` errors are retried without slowing down. Timeouts are not
  *   retried, because the provider may have finished, and billed, that chunk.
+ * - A connection that stays lost through every retry stops the job, as a refused key does.
  */
 class ChunkTranscriptionRunner(
     private val api: TranscriptionApi,
@@ -256,7 +257,7 @@ class ChunkTranscriptionRunner(
         var attempt = 0
         while (true) {
             uploadGate.acquire()
-            // The key may have been refused while this part waited to retry or for its turn.
+            // Another part may have stopped the job while this one waited to retry or for its turn.
             if (hasFatalError()) {
                 uploadGate.release()
                 return
@@ -303,6 +304,8 @@ class ChunkTranscriptionRunner(
                     onEvent(ChunkEvent.Failed(chunk.index, total, error))
                     val isFatalJobError = error is OpenRouterException.InvalidKey ||
                         error is OpenRouterException.Forbidden ||
+                        // Out of retries, so the phone is offline and the other parts would fail too.
+                        error is OpenRouterException.NetworkFailure ||
                         (error is OpenRouterException.InsufficientCredits && !isConcurrentCreditHold)
                     if (isFatalJobError) {
                         onFatalError(error)
@@ -319,6 +322,7 @@ class ChunkTranscriptionRunner(
             }
 
             val error = retryError ?: return
+            if (hasFatalError()) return
             val rawDelayMillis = error.retryAfterSeconds
                 ?.let { ceil(it * 1000.0).toLong() }
                 ?: (baseRetryDelayMillis * 2.0.pow(attempt)).toLong()
@@ -330,7 +334,7 @@ class ChunkTranscriptionRunner(
                     total = total,
                     attempt = attempt,
                     delaySeconds = cappedDelayMillis / 1000.0,
-                    statusCode = error.statusCode,
+                    error = error,
                 ),
             )
             delayFn(cappedDelayMillis)

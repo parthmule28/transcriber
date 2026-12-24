@@ -22,6 +22,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -695,25 +696,46 @@ class TranscriptionCoordinatorTest {
     }
 
     @Test
-    fun retryCountdown_neverShowsZeroSeconds() = runTest {
+    fun retryStatus_saysWhyAndNeverShowsZeroSeconds() = runTest {
+        val expected = listOf(
+            OpenRouterException.NetworkFailure() to "No internet — retrying part 1 in 2s…",
+            OpenRouterException.RateLimited(retryAfterSeconds = 0.2) to "OpenRouter busy — retrying part 1 in 1s…",
+            OpenRouterException.InFlightBudget(retryAfterSeconds = 1.2) to "OpenRouter busy — retrying part 1 in 2s…",
+            OpenRouterException.ProviderFailure(503, retryAfterSeconds = 3.0) to "Service error — retrying part 1 in 3s…",
+        )
+        for ((error, status) in expected) {
+            assertEquals(listOf(status), retryStatuses(error))
+        }
+        // Credit held by the other upload: two parts, so that it is worth a retry.
+        assertEquals(
+            listOf("OpenRouter busy — retrying part 2 in 2s…"),
+            retryStatuses(OpenRouterException.InsufficientCredits(), durationSeconds = 600.0, failingCall = 2),
+        )
+    }
+
+    /** The retry lines shown when only upload number [failingCall] fails, with [error]. */
+    private suspend fun retryStatuses(
+        error: OpenRouterException,
+        durationSeconds: Double = 60.0,
+        failingCall: Int = 1,
+    ): List<String> {
         val root = Files.createTempDirectory("coord_retry_").toFile()
         try {
-            val waits = ArrayDeque(listOf(0.2, 1.2, 3.0))
+            var calls = 0
             val lines = mutableListOf<String>()
-            TranscriptionCoordinator(
+            val result = TranscriptionCoordinator(
                 store = InMemoryTranscriptStore(),
                 api = RecordingTranscriptionApi {
-                    waits.removeFirstOrNull()?.let { throw OpenRouterException.RateLimited(retryAfterSeconds = it) }
+                    if (++calls == failingCall) throw error
+                    delay(1_000L)
                     ChunkTranscriptionResult("Done.", TranscriptionUsage(60.0, 0.001), "g")
                 },
-                audioPreparer = FakeAudioPreparer(60.0), tempRootDir = File(root, "chunks"), delayFn = {},
+                audioPreparer = FakeAudioPreparer(durationSeconds), tempRootDir = File(root, "chunks"),
             ).runJob("job", "Call", File(root, "a.audio").apply { writeText("audio") }, "key", "openai/whisper-large-v3-turbo") {
                 lines += it.statusLine
             }
-            assertEquals(
-                listOf("Part 1 retrying in 1s…", "Part 1 retrying in 2s…", "Part 1 retrying in 3s…"),
-                lines.filter { "retrying" in it },
-            )
+            assertEquals(JobStatus.COMPLETED.name, result.status)
+            return lines.filter { "retrying" in it }
         } finally {
             root.deleteRecursively()
         }
