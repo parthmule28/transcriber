@@ -393,4 +393,15 @@ class OpenRouterClientTest {
         assertTrue(thrown is OpenRouterException.InFlightBudget)
         assertEquals(4.0, thrown!!.retryAfterSeconds!!, 0.001)
     }
+
+    @Test
+    fun serverError_keepsItsRetryAfter() = runTest {
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "7"))
+
+        val error = runCatching { client.checkKey("sk-or-v1-test") }.exceptionOrNull() as OpenRouterException
+
+        assertTrue(error is OpenRouterException.ProviderFailure)
+        assertEquals(503, error.statusCode)
+        assertEquals(7.0, error.retryAfterSeconds!!, 0.0)
+    }
 }

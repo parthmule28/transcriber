@@ -94,9 +94,13 @@ sealed class OpenRouterException(
         statusCode = statusCode,
     )
 
-    class ProviderFailure(statusCode: Int) : OpenRouterException(
+    class ProviderFailure(
+        statusCode: Int,
+        retryAfterSeconds: Double? = null,
+    ) : OpenRouterException(
         userMessage = "The model provider returned an error. Try again in a moment.",
         statusCode = statusCode,
+        retryAfterSeconds = retryAfterSeconds,
     )
 
     /** The model's answer was cut off or held nothing usable. */

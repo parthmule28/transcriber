@@ -88,8 +88,7 @@ internal class OpenRouterHttp(private val httpClient: OkHttpClient) {
             // 504 and 524 come from gateways whose provider may have finished, and billed, the work.
             408, 504, 524 -> OpenRouterException.Timeout(statusCode)
             429 -> OpenRouterException.RateLimited(retryAfterSeconds = retryAfter)
-            in 500..599 -> OpenRouterException.ProviderFailure(statusCode)
-            else -> OpenRouterException.ProviderFailure(statusCode)
+            else -> OpenRouterException.ProviderFailure(statusCode, retryAfterSeconds = retryAfter)
         }
     }
 

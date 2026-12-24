@@ -62,6 +62,8 @@ data class ChunkRunReport(
  * - Consumer workers upload chunks concurrently starting at [initialConcurrency]
  *   (default 2), automatically stepping down to 1 on `402` concurrent credit holds
  *   or `429` rate limits.
+ * - Lost connections and `5xx` errors are retried without slowing down. Timeouts are not
+ *   retried, because the provider may have finished, and billed, that chunk.
  */
 class ChunkTranscriptionRunner(
     private val api: TranscriptionApi,
@@ -186,6 +188,7 @@ class ChunkTranscriptionRunner(
                             uploadGate = uploadGate,
                             throttledToSerial = throttledToSerial,
                             tryRetirePermit = ::tryRetirePermit,
+                            hasFatalError = { fatalError.get() != null },
                             onFatalError = ::onFatalError,
                             onEvent = onEvent,
                         )
@@ -245,6 +248,7 @@ class ChunkTranscriptionRunner(
         uploadGate: Semaphore,
         throttledToSerial: AtomicBoolean,
         tryRetirePermit: () -> Boolean,
+        hasFatalError: () -> Boolean,
         onFatalError: (OpenRouterException) -> Unit,
         onEvent: (ChunkEvent) -> Unit,
     ) {
@@ -252,6 +256,11 @@ class ChunkTranscriptionRunner(
         var attempt = 0
         while (true) {
             uploadGate.acquire()
+            // The key may have been refused while this part waited to retry or for its turn.
+            if (hasFatalError()) {
+                uploadGate.release()
+                return
+            }
             val concurrentAtCall = inFlight.incrementAndGet()
             var retryError: OpenRouterException? = null
             try {
@@ -279,10 +288,14 @@ class ChunkTranscriptionRunner(
             } catch (error: OpenRouterException) {
                 val isConcurrentCreditHold =
                     error is OpenRouterException.InsufficientCredits && concurrentAtCall > 1
-                val retryable = error is OpenRouterException.InFlightBudget ||
+                val isBusy = error is OpenRouterException.InFlightBudget ||
                     error is OpenRouterException.RateLimited ||
                     isConcurrentCreditHold
-                if (retryable) {
+                val isBriefFailure = error is OpenRouterException.NetworkFailure ||
+                    (error is OpenRouterException.ProviderFailure && error.statusCode in 500..599)
+                val retryable = isBusy || isBriefFailure
+                // Uploading fewer parts at once only helps when OpenRouter is busy.
+                if (isBusy) {
                     throttledToSerial.set(true)
                 }
                 if (!retryable || attempt >= maxRetries) {

@@ -3,7 +3,9 @@ package com.parthmule.transcriber.network
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -290,5 +292,152 @@ class ChunkTranscriptionRunnerTest {
         assertTrue((2..9).none { it in uploadedIndices })
         assertTrue(preparedIndices.size < 10)
         assertEquals(preparedIndices.toSet(), finishedIndices.toSet())
+    }
+
+    /** Runs one part that fails with [error] every time, and returns the uploads and the waits. */
+    private suspend fun uploadsWhenAlwaysFailing(error: OpenRouterException): Pair<Int, List<Long>> {
+        val uploads = AtomicInteger(0)
+        val waits = mutableListOf<Long>()
+        val report = ChunkTranscriptionRunner(
+            api = FakeTranscriptionApi {
+                uploads.incrementAndGet()
+                throw error
+            },
+            delayFn = { waits += it },
+        ).run("key", "model", listOf(PreparedChunk(0, File("chunk_0.m4a"), "audio/mp4")))
+        assertEquals(error, report.failedChunks[0])
+        return uploads.get() to waits
+    }
+
+    @Test
+    fun briefFailures_areRetriedWithGrowingWaitsUpToTheLimit() = runTest {
+        for (
+            error in listOf(
+                OpenRouterException.NetworkFailure(),
+                OpenRouterException.ProviderFailure(500),
+                OpenRouterException.ProviderFailure(503),
+                OpenRouterException.ProviderFailure(599),
+            )
+        ) {
+            assertEquals("$error", 4 to listOf(2_000L, 4_000L, 8_000L), uploadsWhenAlwaysFailing(error))
+        }
+    }
+
+    @Test
+    fun providerFailure_waitsAsLongAsTheServerAsks() = runTest {
+        val error = OpenRouterException.ProviderFailure(503, retryAfterSeconds = 5.0)
+        assertEquals(4 to listOf(5_000L, 5_000L, 5_000L), uploadsWhenAlwaysFailing(error))
+    }
+
+    @Test
+    fun failuresThatMayBeBilledOrWouldRepeat_areNotRetried() = runTest {
+        for (
+            error in listOf(
+                OpenRouterException.Timeout(statusCode = null),
+                OpenRouterException.Timeout(408),
+                OpenRouterException.Timeout(504),
+                OpenRouterException.Timeout(524),
+                OpenRouterException.ProviderFailure(200),
+                OpenRouterException.ProviderFailure(418),
+                OpenRouterException.InvalidRequest(),
+                OpenRouterException.InvalidKey(),
+                OpenRouterException.Forbidden(),
+                OpenRouterException.ModelUnavailable(),
+                OpenRouterException.UnreadableAudio(),
+            )
+        ) {
+            assertEquals("$error", 1 to emptyList<Long>(), uploadsWhenAlwaysFailing(error))
+        }
+    }
+
+    /** The most parts uploading at once after part 0 failed once with [error]. */
+    private suspend fun uploadsAtOnceAfter(error: OpenRouterException): Int {
+        val active = AtomicInteger(0)
+        val hasFailed = AtomicInteger(0)
+        var mostAtOnce = 0
+        val report = ChunkTranscriptionRunner(
+            api = FakeTranscriptionApi { index ->
+                if (index == 0 && hasFailed.compareAndSet(0, 1)) throw error
+                try {
+                    mostAtOnce = maxOf(mostAtOnce, active.incrementAndGet())
+                    delay(5_000L)
+                    ChunkTranscriptionResult("Part $index.", TranscriptionUsage(10.0, 0.001), "g$index")
+                } finally {
+                    active.decrementAndGet()
+                }
+            },
+            initialConcurrency = 2,
+        ).run("key", "model", (0..5).map { PreparedChunk(it, File("chunk_$it.m4a"), "audio/mp4") })
+        assertTrue("$error", report.isComplete)
+        return mostAtOnce
+    }
+
+    @Test
+    fun briefFailure_doesNotSlowDownTheRestOfTheJob() = runTest {
+        assertEquals(2, uploadsAtOnceAfter(OpenRouterException.NetworkFailure()))
+        assertEquals(2, uploadsAtOnceAfter(OpenRouterException.ProviderFailure(502)))
+        assertEquals("busy", 1, uploadsAtOnceAfter(OpenRouterException.RateLimited()))
+        assertEquals("busy", 1, uploadsAtOnceAfter(OpenRouterException.InFlightBudget()))
+    }
+
+    @Test
+    fun fatalError_stopsPartsThatAreWaitingToRetry() = runTest {
+        val uploads = ConcurrentHashMap<Int, AtomicInteger>()
+        val report = ChunkTranscriptionRunner(
+            api = FakeTranscriptionApi { index ->
+                uploads.computeIfAbsent(index) { AtomicInteger(0) }.incrementAndGet()
+                if (index == 1) throw OpenRouterException.NetworkFailure()
+                delay(1_000L)
+                throw OpenRouterException.InvalidKey()
+            },
+            initialConcurrency = 2,
+        ).run("key", "model", (0..1).map { PreparedChunk(it, File("chunk_$it.m4a"), "audio/mp4") })
+
+        assertEquals(1, uploads.getValue(1).get())
+        assertFalse(report.isComplete)
+        assertTrue(report.primaryError() is OpenRouterException.InvalidKey)
+    }
+
+    @Test
+    fun fatalError_stopsPartsThatAreWaitingForTheirTurn() = runTest {
+        var uploadsOfPartOne = 0
+        val report = ChunkTranscriptionRunner(
+            api = FakeTranscriptionApi { index ->
+                if (index == 1) {
+                    uploadsOfPartOne++
+                    throw OpenRouterException.RateLimited() // Leaves one upload at a time.
+                }
+                delay(5_000L) // Part 1 is done waiting and queues behind this upload.
+                throw OpenRouterException.InvalidKey()
+            },
+            initialConcurrency = 2,
+        ).run("key", "model", (0..1).map { PreparedChunk(it, File("chunk_$it.m4a"), "audio/mp4") })
+
+        assertEquals(1, uploadsOfPartOne)
+        assertTrue(report.primaryError() is OpenRouterException.InvalidKey)
+    }
+
+    @Test
+    fun cancellingWhileAPartWaitsToRetry_stopsTheJob() = runTest {
+        var uploads = 0
+        val finished = mutableListOf<Int>()
+        val job = launch {
+            ChunkTranscriptionRunner(
+                api = FakeTranscriptionApi {
+                    uploads++
+                    throw OpenRouterException.NetworkFailure()
+                },
+            ).runPipelined(
+                apiKey = "key", model = "model", chunkIndices = listOf(0),
+                prepareChunk = { PreparedChunk(it, File("chunk_$it.m4a"), "audio/mp4") },
+                onChunkFinished = { finished += it.index },
+            )
+        }
+        delay(1_000L)
+        job.cancelAndJoin()
+
+        assertTrue(job.isCancelled)
+        assertEquals(1, uploads)
+        assertEquals("its file is cleaned up", listOf(0), finished)
     }
 }
