@@ -216,6 +216,14 @@ class TranscriptAssistantTest {
     }
 
     @Test
+    fun translationTimeout_warnsAboutBillingOnce() = runTest {
+        save("word ".repeat(5_000))
+        var calls = 0
+        val api = FakeChatApi { if (++calls == 2) throw OpenRouterException.Timeout() else result("ok") }
+        assertEquals(OpenRouterException.Timeout().userMessage, translate(api).message)
+    }
+
+    @Test
     fun unknownCost_isNotShownAsZero() = runTest {
         save("Text.")
         assertEquals("Translated to English", translate(FakeChatApi { result("ok", cost = null) }).message)

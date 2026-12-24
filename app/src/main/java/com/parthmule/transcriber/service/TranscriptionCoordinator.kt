@@ -326,7 +326,7 @@ class TranscriptionCoordinator(
                         is ChunkEvent.Completed ->
                             "Done ${completedText.size} of $totalChunks parts"
                         is ChunkEvent.Failed ->
-                            "Part ${event.index + 1} failed: ${event.error.userMessage}"
+                            "Part ${event.index + 1} could not be transcribed."
                     }
                     onProgress(
                         ActiveJobState(
@@ -366,9 +366,12 @@ class TranscriptionCoordinator(
             }
             throw cancelled
         } catch (error: Exception) {
-            val userMessage = (error as? OpenRouterException)?.userMessage
-                ?: error.message?.takeIf { it.isNotBlank() }
-                ?: "Could not prepare or transcribe this audio file."
+            // Other messages come from Android and can hold file paths.
+            val userMessage = when {
+                error is OpenRouterException -> error.userMessage
+                !audioFile.isFile -> "The audio file is no longer on this phone."
+                else -> "This audio could not be read or saved. Check that the phone has free storage, then try again."
+            }
             val hasText = completedText.isNotEmpty() || replacedTranscript != null
             return saveProgress(if (hasText) JobStatus.PARTIAL else JobStatus.FAILED, userMessage)
         } finally {

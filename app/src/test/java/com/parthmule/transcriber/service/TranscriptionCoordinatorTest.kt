@@ -13,6 +13,7 @@ import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
 import com.parthmule.transcriber.storage.TranscriptStore
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
@@ -403,7 +404,7 @@ class TranscriptionCoordinatorTest {
             )
 
             assertEquals(listOf(0, 1), attempted)
-            assertEquals("source is gone", result.errorMessage)
+            assertEquals("The audio file is no longer on this phone.", result.errorMessage)
         }
     }
 
@@ -713,6 +714,52 @@ class TranscriptionCoordinatorTest {
                 listOf("Part 1 retrying in 1s…", "Part 1 retrying in 2s…", "Part 1 retrying in 3s…"),
                 lines.filter { "retrying" in it },
             )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unexpectedError_isExplainedWithoutItsDetails() = runTest {
+        val root = Files.createTempDirectory("coord_plain_").toFile()
+        try {
+            val audio = File(root, "a.audio").apply { writeText("audio") }
+            for (message in listOf("Failed to instantiate extractor: /data/user/0/private.audio", "", null)) {
+                val result = TranscriptionCoordinator(
+                    store = InMemoryTranscriptStore(),
+                    api = RecordingTranscriptionApi { error("unused") },
+                    audioPreparer = object : AudioSourcePreparer {
+                        override fun probeDurationSeconds(audioFile: File): Double = throw IOException(message)
+                        override fun extractChunk(audioFile: File, chunk: AudioChunk, outputDir: File) = error("unused")
+                    },
+                    tempRootDir = File(root, "chunks"),
+                ).runJob("job", "Call", audio, "key", "openai/whisper-large-v3-turbo")
+
+                assertEquals(JobStatus.FAILED.name, result.status)
+                assertEquals(
+                    "This audio could not be read or saved. Check that the phone has free storage, then try again.",
+                    result.errorMessage,
+                )
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedPart_doesNotSoundLikeTheWholeJobStopped() = runTest {
+        val lines = mutableListOf<String>()
+        val root = Files.createTempDirectory("coord_failed_").toFile()
+        try {
+            val result = TranscriptionCoordinator(
+                store = InMemoryTranscriptStore(),
+                api = RecordingTranscriptionApi { throw OpenRouterException.Timeout() },
+                audioPreparer = FakeAudioPreparer(60.0), tempRootDir = File(root, "chunks"),
+            ).runJob("job", "Call", File(root, "a.audio").apply { writeText("audio") }, "key", "openai/whisper-large-v3-turbo") {
+                lines += it.statusLine
+            }
+            assertEquals("Part 1 could not be transcribed.", lines.last())
+            assertEquals(OpenRouterException.Timeout().userMessage, result.errorMessage)
         } finally {
             root.deleteRecursively()
         }

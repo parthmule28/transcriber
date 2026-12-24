@@ -457,7 +457,8 @@ class RecordingService : Service() {
                                         error is OpenRouterException.InsufficientCredits
                                     ) {
                                         fatalAuthError = error.userMessage
-                                        liveStatus = error.userMessage
+                                        // The reason is shown with the saved recording.
+                                        liveStatus = "Live transcript stopped — audio still recording safely"
                                     } else {
                                         liveStatus = "Offline — audio still recording safely"
                                     }

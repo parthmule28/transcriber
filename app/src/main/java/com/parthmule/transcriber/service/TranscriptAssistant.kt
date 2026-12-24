@@ -216,7 +216,7 @@ internal suspend fun translateTranscript(
 ): AiNotice {
     val finishedParts = AtomicInteger()
     val notice = noticeFor(AiTask.TRANSLATION) { translateParts(store, api, apiKey, modelId, jobId, finishedParts) }
-    return if (notice.succeeded || finishedParts.get() == 0) {
+    return if (notice.succeeded || finishedParts.get() == 0 || "billed" in notice.message) {
         notice
     } else {
         notice.copy(message = "${notice.message} What was already translated may still be billed.")
@@ -261,8 +261,7 @@ internal inline fun noticeFor(task: AiTask, run: () -> AiNotice): AiNotice = try
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (error: OpenRouterException) {
-    val isBusy = error is OpenRouterException.RateLimited || error is OpenRouterException.InFlightBudget
-    AiNotice(task, false, if (isBusy) "OpenRouter is busy. Wait a minute, then try again." else error.userMessage)
+    AiNotice(task, false, error.userMessage)
 } catch (_: Exception) {
     AiNotice(task, false, "Could not save the result. Free up some storage, then try again.")
 }
