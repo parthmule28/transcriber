@@ -34,7 +34,7 @@ data class ChatCompletionResult(
     val cachedTokens: Int?,
     val cost: Double?,
     val generationId: String?,
-    /** An output limit or content filter stopped the model, so [content] is incomplete or empty. */
+    /** The model did not say it finished, for example at an output limit, so [content] may be incomplete or empty. */
     val isCutOff: Boolean = false,
 )
 

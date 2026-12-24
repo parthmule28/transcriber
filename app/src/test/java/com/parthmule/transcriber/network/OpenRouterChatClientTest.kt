@@ -25,12 +25,13 @@ import org.junit.Test
 class OpenRouterChatClientTest {
     private lateinit var server: MockWebServer
     private lateinit var client: OpenRouterChatClient
+    private val logged = mutableListOf<String>()
 
     @Before
     fun setUp() {
         server = MockWebServer()
         server.start()
-        client = OpenRouterChatClient(baseUrl = server.url("/api/v1/").toString())
+        client = OpenRouterChatClient(baseUrl = server.url("/api/v1/").toString(), log = { logged += it })
     }
 
     @After
@@ -227,6 +228,89 @@ class OpenRouterChatClientTest {
         assertTrue("stopped by a filter", complete().isCutOff)
         assertTrue("filtered completely", complete().isCutOff)
         assertFalse(complete().isCutOff)
+    }
+
+    @Test
+    fun answerThatDidNotSayItFinished_isMarkedAsCutOff() = runTest {
+        for (finish in listOf("", """"finish_reason":null,""", """"finish_reason":"tool_calls",""", """"finish_reason":7,""")) {
+            server.enqueue(MockResponse().setBody("""{"choices":[{$finish"message":{"content":"Half"}}]}"""))
+            val result = complete()
+            assertEquals("Half", result.content)
+            assertTrue(finish, result.isCutOff)
+        }
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":""}}]}"""))
+        assertTrue("empty", complete().isCutOff)
+    }
+
+    private fun lastLogWithoutTime() = logged.last().replace(Regex("elapsedMs=\\d+"), "elapsedMs=0")
+
+    @Test
+    fun finishedAnswer_logsWhyItEndedButNotWhatItSays() = runTest {
+        server.enqueue(
+            MockResponse().setHeader("X-Generation-Id", "gen-1").setBody(
+                """
+                {"id":"gen-body","provider":"DeepInfra","choices":[{"finish_reason":"length",
+                "native_finish_reason":"max_tokens","message":{"content":"private answer"}}],
+                "usage":{"prompt_tokens":10,"completion_tokens":5,"cost":0.0004,
+                "prompt_tokens_details":{"cached_tokens":4}}}
+                """,
+            ),
+        )
+
+        complete()
+
+        assertEquals(
+            "chat ok model=deepseek/deepseek-v4.1-flash provider=DeepInfra finishReason=length " +
+                "nativeFinishReason=max_tokens promptTokens=10 completionTokens=5 cachedTokens=4 cost=4.0E-4 " +
+                "isCutOff=true genId=gen-1 elapsedMs=0",
+            lastLogWithoutTime(),
+        )
+    }
+
+    @Test
+    fun rejectedAnswer_logsWhyItEnded() = runTest {
+        errorFor(
+            MockResponse().setBody(
+                """
+                {"id":"gen-2","provider":"Wafer","choices":[{"finish_reason":"error",
+                "error":{"message":"private upstream"},"message":{"content":"private answer"}}],
+                "usage":{"prompt_tokens":10,"cost":0.1}}
+                """,
+            ),
+        )
+        assertEquals(
+            "chat err status=200 type=ProviderFailure model=deepseek/deepseek-v4.1-flash provider=Wafer " +
+                "finishReason=error nativeFinishReason=null promptTokens=10 completionTokens=null cachedTokens=null " +
+                "cost=0.1 isCutOff=true genId=gen-2 elapsedMs=0",
+            lastLogWithoutTime(),
+        )
+    }
+
+    @Test
+    fun unreadableAnswer_logsItsGenerationId() = runTest {
+        errorFor(MockResponse().setHeader("X-Generation-Id", "gen-3").setBody("not json"))
+        assertTrue(logged.last(), "status=200" in logged.last() && "genId=gen-3" in logged.last())
+    }
+
+    @Test
+    fun logs_neverHoldPrivateText() = runTest {
+        val long = "private words ".repeat(20)
+        server.enqueue(
+            MockResponse().setBody(
+                """{"provider":"private: \"words\"\nmore","choices":[{"finish_reason":"stop",
+                "native_finish_reason":"$long","message":{"content":"private answer"}}]}""",
+            ),
+        )
+        complete()
+        errorFor(MockResponse().setBody("private, not JSON"))
+        errorFor(MockResponse().setResponseCode(500).setBody("""{"error":{"message":"private upstream"}}"""))
+
+        assertEquals(3, logged.size)
+        for (line in logged) {
+            for (secret in listOf("private", "sk-or", "Be brief", "नमस्ते")) assertFalse(line, secret in line)
+        }
+        assertTrue(logged[0], "provider=other" in logged[0] && "nativeFinishReason=other" in logged[0])
+        assertTrue(logged[2], "status=500 type=ProviderFailure model=deepseek/deepseek-v4.1-flash" in logged[2])
     }
 
     @Test
