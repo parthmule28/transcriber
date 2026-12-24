@@ -52,8 +52,10 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -374,6 +376,10 @@ internal fun TranscriptDetailScreen(
 
     // Below the player, so that opening and closing the chat does not interrupt playback.
     if (chatOpen) {
+        LaunchedEffect(aiNotice) {
+            // Seen here, so it is not announced after closing the chat.
+            if (aiNotice?.task == AiTask.CHAT && !aiNotice.isShown) onAiNoticeShown()
+        }
         TranscriptChatScreen(
             messages = chatMessages,
             question = chatQuestion,
@@ -402,9 +408,10 @@ internal fun TranscriptDetailScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 600 }
     }
 
+    // Ends when the chat opens, so that "Answer ready" does not come back after closing it.
+    val noticeScope = rememberCoroutineScope()
     LaunchedEffect(aiNotice) {
-        // The chat shows its own, and keeps it with the question.
-        if (aiNotice == null || aiNotice.task == AiTask.CHAT) return@LaunchedEffect
+        val announcement = aiNotice?.announcement() ?: return@LaunchedEffect
         if (aiNotice.succeeded) {
             when (aiNotice.task) {
                 AiTask.SUMMARY -> summaryExpanded = true
@@ -413,7 +420,14 @@ internal fun TranscriptDetailScreen(
             }
         }
         // In its own coroutine: marking the notice as shown restarts this effect.
-        scope.launch { snackbarHostState.showSnackbar(aiNotice.message) }
+        noticeScope.launch {
+            if (aiNotice.task == AiTask.CHAT) {
+                val result = snackbarHostState.showSnackbar(announcement, "Open", duration = SnackbarDuration.Long)
+                if (result == SnackbarResult.ActionPerformed) chatOpen = onOpenChat()
+            } else {
+                snackbarHostState.showSnackbar(announcement)
+            }
+        }
         onAiNoticeShown()
     }
 

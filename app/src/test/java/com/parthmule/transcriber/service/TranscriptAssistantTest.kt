@@ -294,7 +294,7 @@ class TranscriptAssistantTest {
 
         assertEquals(emptyMap<String, AiTask>(), assistant.active.value)
         assertEquals(mapOf("job-1" to done), assistant.notices.value)
-        assistant.consumeNotice("job-1")
+        assistant.noticeShown("job-1")
         assertEquals(emptyMap<String, AiNotice>(), assistant.notices.value)
     }
 
@@ -412,5 +412,44 @@ class TranscriptAssistantTest {
         val outcome = runCatching { assistant.clearChat("job-1") { error("disk full") } }
         assertTrue(outcome.exceptionOrNull() is IllegalStateException)
         assertTrue(assistant.ask("job-1", "When?") { done })
+    }
+
+    @Test
+    fun shownNotice_staysOnlyForAFailedQuestion() = runTest {
+        val assistant = TranscriptAssistant(backgroundScope)
+        val failed = AiNotice(AiTask.CHAT, false, "Offline")
+        assistant.ask("job-1", "When?") { failed }
+        runCurrent()
+        assertEquals(failed, assistant.notices.value["job-1"])
+
+        assistant.noticeShown("job-1")
+        assertEquals("the chat still shows why", failed.copy(isShown = true), assistant.notices.value["job-1"])
+        assertEquals("When?", assistant.questions.value["job-1"])
+
+        assistant.ask("job-1", "When?") { AiNotice(AiTask.CHAT, true, "") }
+        runCurrent()
+        assertFalse("a new answer is announced again", assistant.notices.value.getValue("job-1").isShown)
+
+        assistant.noticeShown("job-1")
+        assertNull(assistant.notices.value["job-1"])
+    }
+
+    @Test
+    fun announcement_isShortForQuestionsAndEmptyOnceShown() = runTest {
+        val failed = AiNotice(AiTask.CHAT, false, "Offline")
+        assertEquals("Answer ready", AiNotice(AiTask.CHAT, true, "").announcement())
+        assertEquals("Couldn't answer", failed.announcement())
+        assertNull(failed.copy(isShown = true).announcement())
+        assertEquals("Done", AiNotice(AiTask.SUMMARY, true, "Done").announcement())
+
+        val assistant = TranscriptAssistant(backgroundScope)
+        assistant.ask("job-1", "When?") { awaitCancellation() }
+        assistant.cancel("job-1")
+        runCurrent()
+        assertEquals(
+            "the user stopped it, nothing went wrong",
+            "Cancelled. Work already done may still be billed.",
+            assistant.notices.value.getValue("job-1").announcement(),
+        )
     }
 }

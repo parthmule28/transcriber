@@ -697,7 +697,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onCancelAi = { transcriptAssistant.cancel(loaded.id) },
-                                onAiNoticeShown = { transcriptAssistant.consumeNotice(loaded.id) },
+                                onAiNoticeShown = { transcriptAssistant.noticeShown(loaded.id) },
                             )
                         }
                     }

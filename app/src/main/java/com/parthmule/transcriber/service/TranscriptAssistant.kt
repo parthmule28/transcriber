@@ -32,7 +32,22 @@ import kotlinx.coroutines.sync.withPermit
 internal enum class AiTask { SUMMARY, TRANSLATION, CHAT }
 
 /** The outcome of a finished task, waiting to be shown. */
-internal data class AiNotice(val task: AiTask, val succeeded: Boolean, val message: String)
+internal data class AiNotice(
+    val task: AiTask,
+    val succeeded: Boolean,
+    val message: String,
+    val isShown: Boolean = false,
+) {
+    /** What to say outside the chat, which itself shows an answer or why there is none. */
+    fun announcement(): String? = when {
+        isShown -> null
+        task != AiTask.CHAT || message == CANCELLED_MESSAGE -> message
+        succeeded -> "Answer ready"
+        else -> "Couldn't answer"
+    }
+}
+
+private const val CANCELLED_MESSAGE = "Cancelled. Work already done may still be billed."
 
 /**
  * Runs at most one AI task per transcript in [scope], outside any screen, so rotating or leaving
@@ -78,7 +93,7 @@ internal class TranscriptAssistant(private val scope: CoroutineScope) {
         // Unlike a finally block, this also runs if the task is cancelled before it begins.
         job.invokeOnCompletion { cause ->
             if (cause is CancellationException && !isFinished.get()) {
-                val notice = AiNotice(task, false, "Cancelled. Work already done may still be billed.")
+                val notice = AiNotice(task, false, CANCELLED_MESSAGE)
                 _notices.update { it + (jobId to notice) }
             }
             _active.update { it - jobId }
@@ -110,8 +125,16 @@ internal class TranscriptAssistant(private val scope: CoroutineScope) {
         clearing.await()
     }
 
-    fun consumeNotice(jobId: String) {
-        _notices.update { it - jobId }
+    /** Forgets the notice, except why a question failed: the chat shows that until it is asked again. */
+    fun noticeShown(jobId: String) {
+        _notices.update { notices ->
+            val notice = notices[jobId]
+            if (notice != null && notice.task == AiTask.CHAT && !notice.succeeded) {
+                notices + (jobId to notice.copy(isShown = true))
+            } else {
+                notices - jobId
+            }
+        }
     }
 }
 
