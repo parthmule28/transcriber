@@ -22,3 +22,8 @@ jobs:
 
       - name: Run unit tests and build debug APK
         run: ./gradlew testDebugUnitTest assembleDebug
+
+      - name: Check that the committed database schema is current
+        run: |
+          git add --intent-to-add app/schemas
+          git diff --exit-code -- app/schemas

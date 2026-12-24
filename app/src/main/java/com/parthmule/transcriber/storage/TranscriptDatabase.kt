@@ -60,7 +60,7 @@ internal val MIGRATION_3_4 = object : Migration(3, 4) {
         TranscriptChatMessageEntity::class,
     ],
     version = 4,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class TranscriptDatabase : RoomDatabase() {
     abstract fun transcriptDao(): TranscriptDao
