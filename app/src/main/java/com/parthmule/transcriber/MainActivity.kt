@@ -7,6 +7,7 @@ import android.database.SQLException
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -58,9 +59,15 @@ import com.parthmule.transcriber.network.UpdateChecker
 import com.parthmule.transcriber.service.AiNotice
 import com.parthmule.transcriber.service.AiTask
 import com.parthmule.transcriber.service.AudioImport
+import com.parthmule.transcriber.service.cleanupMessage
 import com.parthmule.transcriber.service.ImportResult
+import com.parthmule.transcriber.service.LibraryTask
+import com.parthmule.transcriber.service.libraryTasks
+import com.parthmule.transcriber.service.observeLibrary
 import com.parthmule.transcriber.service.RecordingService
 import com.parthmule.transcriber.service.RecordingServiceState
+import com.parthmule.transcriber.service.removeCompletedAudio
+import com.parthmule.transcriber.service.saveBackup
 import com.parthmule.transcriber.service.TranscriptionService
 import com.parthmule.transcriber.service.TranscriptionServiceState
 import com.parthmule.transcriber.service.activeTranscriptIds
@@ -98,6 +105,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -159,6 +167,7 @@ class MainActivity : ComponentActivity() {
                     else -> Screen.Home
                 }
                 fun navigateTo(screen: Screen) {
+                    if (screenKind == "settings") libraryTasks.messageSeen()
                     when (screen) {
                         Screen.Home -> {
                             screenKind = "home"
@@ -533,19 +542,51 @@ class MainActivity : ComponentActivity() {
                 }
 
                 when (val screen = currentScreen) {
-                    Screen.Settings -> SettingsScreen(
-                        apiKeyStore = apiKeyStore,
-                        apiClient = openRouterClient,
-                        availableUpdate = availableUpdate,
-                        onCheckForUpdates = { checkForUpdates() },
-                        onBack = {
-                            refreshSettingsState()
-                            navigateTo(Screen.Home)
-                        },
-                        onSettingsChanged = {
-                            refreshSettingsState()
-                        },
-                    )
+                    Screen.Settings -> {
+                        val libraryTask by libraryTasks.state.collectAsStateWithLifecycle()
+                        // Also read again when a job ends, because its audio does not count until then.
+                        val library by remember(
+                            libraryTask.isRunning, activeJob?.jobId, activeRecordingId, pendingDeleteIds,
+                        ) {
+                            observeLibrary(transcriptStore, except = pendingDeleteIds).flowOn(Dispatchers.IO)
+                        }.collectAsStateWithLifecycle(initialValue = null)
+                        SettingsScreen(
+                            apiKeyStore = apiKeyStore,
+                            apiClient = openRouterClient,
+                            availableUpdate = availableUpdate,
+                            library = library,
+                            libraryTask = libraryTask,
+                            onExportAll = { uri ->
+                                val resolver = applicationContext.contentResolver
+                                // Deleted for the user, though Undo on Home can still bring them back.
+                                val deletedIds = pendingDeleteIds
+                                libraryTasks.start(LibraryTask.EXPORT) {
+                                    saveBackup(
+                                        store = transcriptStore,
+                                        // Without "t", the end of a longer file that is replaced would stay.
+                                        openOutput = { resolver.openOutputStream(uri, "wt") },
+                                        discard = { DocumentsContract.deleteDocument(resolver, uri) },
+                                        except = deletedIds,
+                                    )
+                                }
+                            },
+                            onRemoveCompletedAudio = {
+                                // Undo must bring these back with their audio.
+                                val deletedIds = pendingDeleteIds
+                                libraryTasks.start(LibraryTask.REMOVE_AUDIO) {
+                                    cleanupMessage(removeCompletedAudio(transcriptStore) { activeTranscriptIds() + deletedIds })
+                                }
+                            },
+                            onCheckForUpdates = { checkForUpdates() },
+                            onBack = {
+                                refreshSettingsState()
+                                navigateTo(Screen.Home)
+                            },
+                            onSettingsChanged = {
+                                refreshSettingsState()
+                            },
+                        )
+                    }
 
                     is Screen.Detail -> {
                         val entity by remember(screen.jobId) {
