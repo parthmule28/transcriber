@@ -1,6 +1,7 @@
 package com.parthmule.transcriber.service
 
 import com.parthmule.transcriber.audio.WavWriter
+import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.storage.InMemoryTranscriptStore
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptEntity
@@ -254,5 +255,26 @@ class TranscriptMaintenanceTest {
         add("stuck", JobStatus.COMPLETED, audio = undeletable)
         assertFalse(removeTranscriptAudio(store, "stuck", { emptySet() }))
         assertEquals(undeletable.absolutePath, store.getTranscript("stuck")!!.cachedAudioPath)
+    }
+
+    @Test
+    fun jobWithoutAKey_doesNotStayRunning() = runTest {
+        add("new")
+        add("half-done", done = 2)
+        add("finished", JobStatus.COMPLETED)
+        add("waiting", JobStatus.RECORDED)
+        val before = listOf("finished", "waiting").map { store.getTranscript(it) }
+
+        for (id in listOf("new", "half-done", "finished", "waiting", "deleted")) {
+            failJobWithoutKey(store, id, nowMillis = { 9L })
+        }
+
+        val message = OpenRouterException.InvalidKey().userMessage
+        val failed = store.getTranscript("new")!!
+        assertEquals(listOf(JobStatus.FAILED.name, message, 9L), listOf(failed.status, failed.errorMessage, failed.updatedAtMillis))
+        val partial = store.getTranscript("half-done")!!
+        assertEquals(listOf(JobStatus.PARTIAL.name, message, 2), listOf(partial.status, partial.errorMessage, partial.completedChunks))
+        assertEquals("not running, so left alone", before, listOf("finished", "waiting").map { store.getTranscript(it) })
+        assertNull(store.getTranscript("deleted"))
     }
 }

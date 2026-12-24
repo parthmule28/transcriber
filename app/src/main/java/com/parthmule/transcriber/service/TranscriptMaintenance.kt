@@ -2,6 +2,7 @@ package com.parthmule.transcriber.service
 
 import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.domain.LiveRecording
+import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptStore
 import java.io.File
@@ -66,6 +67,22 @@ internal suspend fun recoverInterruptedJobs(
             ),
         )
     }
+}
+
+/** Ends a job that cannot start because the API key is missing or unreadable, keeping any finished parts. */
+internal suspend fun failJobWithoutKey(
+    store: TranscriptStore,
+    jobId: String,
+    nowMillis: () -> Long = System::currentTimeMillis,
+) {
+    val entity = store.getTranscript(jobId)?.takeIf { it.status == JobStatus.RUNNING.name } ?: return
+    store.upsertTranscript(
+        entity.copy(
+            status = if (entity.completedChunks > 0) JobStatus.PARTIAL.name else JobStatus.FAILED.name,
+            errorMessage = OpenRouterException.InvalidKey().userMessage,
+            updatedAtMillis = nowMillis(),
+        ),
+    )
 }
 
 /**
