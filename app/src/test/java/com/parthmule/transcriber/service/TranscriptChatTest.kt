@@ -134,6 +134,15 @@ class TranscriptChatTest {
     }
 
     @Test
+    fun modelsThatAlwaysReason_getRoomForItWhenAnswering() = runTest {
+        save()
+        val api = FakeChatApi { result("ok") }
+        ask(api)
+        ask(api, model = "z-ai/glm-5.3-flash")
+        assertEquals(listOf<Int?>(4_000, 6_000), api.requests.map { it.maxTokens })
+    }
+
+    @Test
     fun failedCompaction_changesNothingAndStillAnswers() = runTest {
         for (failure in listOf<() -> ChatCompletionResult>(
             { throw OpenRouterException.Timeout() },

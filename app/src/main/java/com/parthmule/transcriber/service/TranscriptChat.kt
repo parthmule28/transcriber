@@ -20,6 +20,10 @@ private const val CHAT_ANSWER_TOKENS = 4_000
 private const val COMPACTION_TOKENS = 1_000
 private const val REASONING_TOKENS = 2_000
 
+/** Reasoning counts towards the output limit, so models that cannot skip it need room for it. */
+private fun reasoningTokens(modelId: String): Int =
+    if (CuratedChatModels.byId(modelId)?.alwaysReasons == true) REASONING_TOKENS else 0
+
 /** Answers [question] about a transcript and saves both together, so no question is left without an answer. */
 internal suspend fun askTranscript(
     store: TranscriptStore,
@@ -62,7 +66,7 @@ internal suspend fun askTranscript(
             question = question,
         ),
         reasoningEffort = "low",
-        maxTokens = CHAT_ANSWER_TOKENS,
+        maxTokens = CHAT_ANSWER_TOKENS + reasoningTokens(modelId),
         allowCutOff = true,
     )
 
@@ -104,12 +108,11 @@ private suspend fun compact(
     memory: String?,
     oldest: List<TranscriptChatMessageEntity>,
 ): ChatCompletionResult? = try {
-    val alwaysReasons = CuratedChatModels.byId(modelId)?.alwaysReasons == true
     api.completeWithRetry(
         apiKey = apiKey,
         modelId = modelId,
         messages = TranscriptChatMemory.compactionPrompt(memory, oldest),
-        maxTokens = if (alwaysReasons) COMPACTION_TOKENS + REASONING_TOKENS else COMPACTION_TOKENS,
+        maxTokens = COMPACTION_TOKENS + reasoningTokens(modelId),
         allowCutOff = true,
     )
 } catch (error: OpenRouterException) {
