@@ -294,7 +294,7 @@ class TranscriptAssistantTest {
 
         assertEquals(emptyMap<String, AiTask>(), assistant.active.value)
         assertEquals(mapOf("job-1" to done), assistant.notices.value)
-        assistant.noticeShown("job-1")
+        assistant.noticeSeen("job-1")
         assertEquals(emptyMap<String, AiNotice>(), assistant.notices.value)
     }
 
@@ -415,23 +415,87 @@ class TranscriptAssistantTest {
     }
 
     @Test
-    fun shownNotice_staysOnlyForAFailedQuestion() = runTest {
-        val assistant = TranscriptAssistant(backgroundScope)
-        val failed = AiNotice(AiTask.CHAT, false, "Offline")
-        assistant.ask("job-1", "When?") { failed }
+    fun announcedNotice_staysUntilItsResultIsSeen() = runTest {
+        val assistant = assistant()
+        assistant.ask("job-1", "When?") { AiNotice(AiTask.CHAT, true, "") }
         runCurrent()
-        assertEquals(failed, assistant.notices.value["job-1"])
 
-        assistant.noticeShown("job-1")
-        assertEquals("the chat still shows why", failed.copy(isShown = true), assistant.notices.value["job-1"])
+        assistant.noticeAnnounced("job-1")
+        val announced = assistant.notices.value.getValue("job-1")
+        assertNull("not announced twice", announced.announcement())
+        assertEquals("Answer ready", announced.cardLabel())
+
+        assistant.noticeSeen("job-1")
+        assertNull(assistant.notices.value["job-1"])
+        assistant.noticeAnnounced("job-1")
+        assertNull("announcing does not bring it back", assistant.notices.value["job-1"])
+    }
+
+    @Test
+    fun seenNotice_staysOnlyForAFailedQuestion() = runTest {
+        val assistant = assistant()
+        assistant.ask("job-1", "When?") { AiNotice(AiTask.CHAT, false, "Offline") }
+        runCurrent()
+
+        assistant.noticeSeen("job-1")
+        val seen = assistant.notices.value.getValue("job-1")
+        assertEquals("the chat still shows why", "Offline", seen.message)
+        assertNull("seen in the chat, so not announced after it", seen.announcement())
+        assertNull(seen.cardLabel())
         assertEquals("When?", assistant.questions.value["job-1"])
 
         assistant.ask("job-1", "When?") { AiNotice(AiTask.CHAT, true, "") }
         runCurrent()
-        assertFalse("a new answer is announced again", assistant.notices.value.getValue("job-1").isShown)
+        assertEquals("a new answer is announced again", "Answer ready", assistant.notices.value.getValue("job-1").announcement())
 
-        assistant.noticeShown("job-1")
-        assertNull(assistant.notices.value["job-1"])
+        assistant.start("job-2", AiTask.SUMMARY) { AiNotice(AiTask.SUMMARY, false, "Offline") }
+        runCurrent()
+        assistant.noticeSeen("job-2")
+        assertNull(assistant.notices.value["job-2"])
+    }
+
+    @Test
+    fun cardLabels_nameTheTaskAndItsOutcome() {
+        assertEquals(
+            listOf("Summarizing…", "Translating…", "Answering…"),
+            AiTask.entries.map { it.runningLabel },
+        )
+        assertEquals(
+            listOf("Summary ready", "Translation ready", "Answer ready"),
+            AiTask.entries.map { AiNotice(it, true, "x").cardLabel() },
+        )
+        assertEquals(
+            listOf("Couldn't summarize", "Couldn't translate", "Couldn't answer"),
+            AiTask.entries.map { AiNotice(it, false, "x").cardLabel() },
+        )
+    }
+
+    @Test
+    fun homeAnnouncement_namesTheTranscript() = runTest {
+        assertEquals("Answer ready · Standup", AiNotice(AiTask.CHAT, true, "").homeAnnouncement("Standup"))
+        assertEquals("Summary ready · Standup", done.copy(message = "Summary ready · $0.0004").homeAnnouncement("Standup"))
+        for (task in AiTask.entries) {
+            val failed = AiNotice(task, false, "Offline")
+            assertEquals("${task.failedLabel} · Standup", failed.homeAnnouncement("Standup"))
+        }
+        assertEquals("Answer ready · " + "a".repeat(40) + "…", AiNotice(AiTask.CHAT, true, "").homeAnnouncement("a".repeat(41)))
+
+        val assistant = assistant()
+        assistant.start("job-1", AiTask.SUMMARY) { awaitCancellation() }
+        assistant.cancel("job-1")
+        runCurrent()
+        val cancelled = assistant.notices.value.getValue("job-1")
+        assertNull("the user did this", cancelled.homeAnnouncement("Standup"))
+        assertNull(cancelled.cardLabel())
+    }
+
+    @Test
+    fun nextToAnnounce_skipsWhatWasSaidAndWhatIsBeingDeleted() {
+        val ready = AiNotice(AiTask.CHAT, true, "")
+        val notices = mapOf("said" to ready.copy(isAnnounced = true), "deleting" to ready, "new" to ready)
+        assertEquals("new", nextToAnnounce(notices, setOf("deleting")))
+        assertEquals("undone", "deleting", nextToAnnounce(notices, emptySet()))
+        assertNull(nextToAnnounce(notices - "new", setOf("deleting")))
     }
 
     @Test
@@ -439,8 +503,13 @@ class TranscriptAssistantTest {
         val failed = AiNotice(AiTask.CHAT, false, "Offline")
         assertEquals("Answer ready", AiNotice(AiTask.CHAT, true, "").announcement())
         assertEquals("Couldn't answer", failed.announcement())
-        assertNull(failed.copy(isShown = true).announcement())
-        assertEquals("Done", AiNotice(AiTask.SUMMARY, true, "Done").announcement())
+        assertNull(failed.copy(isAnnounced = true).announcement())
+        assertEquals("Done", done.announcement())
+        assertNull(done.copy(isAnnounced = true).announcement())
+
+        val failedSummary = AiNotice(AiTask.SUMMARY, false, "Offline", isAnnounced = true)
+        assertEquals("Home did not say why", "Offline", failedSummary.announcement())
+        assertNull(failedSummary.copy(isSeen = true).announcement())
 
         val assistant = TranscriptAssistant(backgroundScope)
         assistant.ask("job-1", "When?") { awaitCancellation() }

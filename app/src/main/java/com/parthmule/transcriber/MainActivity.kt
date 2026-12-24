@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.MutableCreationExtras
@@ -87,6 +88,7 @@ import com.parthmule.transcriber.ui.SettingsScreen
 import com.parthmule.transcriber.ui.SpeakerChoice
 import com.parthmule.transcriber.ui.TranscriptDetailScreen
 import com.parthmule.transcriber.ui.TranscriptDraft
+import com.parthmule.transcriber.ui.announceOnHome
 import com.parthmule.transcriber.ui.formatBatchShareText
 import com.parthmule.transcriber.ui.formatDuration
 import com.parthmule.transcriber.ui.theme.TranscriberTheme
@@ -100,10 +102,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val OPEN_LABEL = "Open"
+
 private sealed interface Screen {
     data object Home : Screen
     data object Settings : Screen
-    data class Detail(val jobId: String) : Screen
+    data class Detail(val jobId: String, val openChat: Boolean = false) : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -148,9 +152,10 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var screenKind by rememberSaveable { mutableStateOf("home") }
                 var detailJobId by rememberSaveable { mutableStateOf<String?>(null) }
+                var detailOpensChat by rememberSaveable { mutableStateOf(false) }
                 val currentScreen: Screen = when {
                     screenKind == "settings" -> Screen.Settings
-                    screenKind == "detail" && detailJobId != null -> Screen.Detail(detailJobId!!)
+                    screenKind == "detail" && detailJobId != null -> Screen.Detail(detailJobId!!, detailOpensChat)
                     else -> Screen.Home
                 }
                 fun navigateTo(screen: Screen) {
@@ -166,6 +171,7 @@ class MainActivity : ComponentActivity() {
                         is Screen.Detail -> {
                             screenKind = "detail"
                             detailJobId = screen.jobId
+                            detailOpensChat = screen.openChat
                         }
                     }
                 }
@@ -191,6 +197,10 @@ class MainActivity : ComponentActivity() {
                         } else {
                             "Deleted ${ids.size} recordings"
                         }
+                        // Undo should not have to wait for this. An earlier Undo keeps its time.
+                        homeSnackbarHostState.currentSnackbarData
+                            ?.takeIf { it.visuals.actionLabel == OPEN_LABEL }
+                            ?.dismiss()
                         val result = homeSnackbarHostState.showSnackbar(
                             message = label,
                             actionLabel = "Undo",
@@ -561,6 +571,7 @@ class MainActivity : ComponentActivity() {
                                 sttModels = sttModels,
                                 aiTask = aiTasks[loaded.id],
                                 aiNotice = aiNotices[loaded.id],
+                                startInChat = screen.openChat && hasApiKey && zdrAcknowledged,
                                 chatMessages = chatMessages,
                                 chatQuestion = chatQuestions[loaded.id],
                                 chatModelName = chatModelName,
@@ -700,83 +711,109 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onCancelAi = { transcriptAssistant.cancel(loaded.id) },
-                                onAiNoticeShown = { transcriptAssistant.noticeShown(loaded.id) },
+                                onAiNoticeAnnounced = { transcriptAssistant.noticeAnnounced(loaded.id) },
+                                onAiNoticeSeen = { transcriptAssistant.noticeSeen(loaded.id) },
                             )
                         }
                     }
 
-                    Screen.Home -> HomeScreen(
-                        sharedAudioUri = (activeImport?.sourceUri ?: selectedAudioUri)?.let(Uri::parse),
-                        hasApiKey = hasApiKey,
-                        zdrAcknowledged = zdrAcknowledged,
-                        activeJob = activeJob,
-                        activeRecordingId = activeRecordingId,
-                        transcripts = transcripts,
-                        pendingDeleteIds = pendingDeleteIds,
-                        snackbarHostState = homeSnackbarHostState,
-                        searchQuery = homeSearchQuery,
-                        isStartingJob = activeImport != null,
-                        sttModels = sttModels,
-                        updateAvailable = availableUpdate != null,
-                        statusError = statusError,
-                        onSearchQueryChange = { homeSearchQuery = it },
-                        onDeleteSelected = { ids -> deleteWithUndo(ids) },
-                        onShareSelected = { ids -> shareMultipleTranscripts(ids) },
-                        onAudioSelected = { uri ->
-                            statusError = null
-                            selectedAudio.select(uri.toString())
-                        },
-                        onClearSelectedAudio = {
-                            statusError = null
-                            selectedAudio.select(null)
-                        },
-                        onStartTranscription = { uri, title, withSpeakers ->
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(
-                                    this@MainActivity,
-                                    Manifest.permission.POST_NOTIFICATIONS,
-                                ) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                            statusError = null
-                            val appContext = applicationContext
-                            val modelId = sttModels.model(withSpeakers).id
-                            val newImport = AudioImport(UUID.randomUUID().toString(), uri.toString(), title)
-                            val started = audioImporter.start(newImport) { import ->
-                                importAudio(
-                                    import = import,
-                                    store = transcriptStore,
-                                    pendingDir = File(appContext.filesDir, IMPORTS_FOLDER),
-                                    modelId = modelId,
-                                    openInput = { appContext.contentResolver.openInputStream(uri) },
-                                    probeDurationSeconds = { file ->
-                                        AudioChunkExtractor(appContext).probeDurationSeconds(Uri.fromFile(file))
-                                    },
-                                    startTranscription = { file ->
-                                        TranscriptionService.start(appContext, import.id, title, file, modelId)
-                                    },
-                                )
-                            }
-                            if (started) selectedAudio.importStarted(newImport.id, newImport.sourceUri)
-                        },
-                        onCancelTranscription = {
-                            TranscriptionService.cancel(this@MainActivity)
-                        },
-                        onStartRecording = { startRecordingWithPermission(live = false) },
-                        onStartLiveRecording = { startRecordingWithPermission(live = true) },
-                        onPauseRecording = { RecordingService.pause(this@MainActivity) },
-                        onResumeRecording = { RecordingService.resume(this@MainActivity) },
-                        onStopRecording = { RecordingService.stop(this@MainActivity) },
-                        onDiscardRecording = { RecordingService.discard(this@MainActivity) },
-                        onOpenTranscript = { jobId ->
-                            navigateTo(Screen.Detail(jobId))
-                        },
-                        onOpenSettings = {
-                            statusError = null
-                            navigateTo(Screen.Settings)
-                        },
-                    )
+                    Screen.Home -> {
+                        // Leaving Home ends this, and with it the snackbar.
+                        LaunchedEffect(Unit) {
+                            announceOnHome(
+                                assistant = transcriptAssistant,
+                                pendingDeleteIds = snapshotFlow {
+                                    pendingDeleteIds.takeIf { homeSnackbarHostState.currentSnackbarData == null }
+                                },
+                                // Not from the list, which a search may have narrowed.
+                                titleOf = { jobId -> transcriptStore.getTranscript(jobId)?.title },
+                                show = { message ->
+                                    homeSnackbarHostState.showSnackbar(
+                                        message = message,
+                                        actionLabel = OPEN_LABEL,
+                                        duration = SnackbarDuration.Long,
+                                    ) == SnackbarResult.ActionPerformed
+                                },
+                                onOpen = { jobId, inChat -> navigateTo(Screen.Detail(jobId, openChat = inChat)) },
+                            )
+                        }
+                        HomeScreen(
+                            sharedAudioUri = (activeImport?.sourceUri ?: selectedAudioUri)?.let(Uri::parse),
+                            hasApiKey = hasApiKey,
+                            zdrAcknowledged = zdrAcknowledged,
+                            activeJob = activeJob,
+                            activeRecordingId = activeRecordingId,
+                            transcripts = transcripts,
+                            pendingDeleteIds = pendingDeleteIds,
+                            aiTasks = aiTasks,
+                            aiNotices = aiNotices,
+                            snackbarHostState = homeSnackbarHostState,
+                            searchQuery = homeSearchQuery,
+                            isStartingJob = activeImport != null,
+                            sttModels = sttModels,
+                            updateAvailable = availableUpdate != null,
+                            statusError = statusError,
+                            onSearchQueryChange = { homeSearchQuery = it },
+                            onDeleteSelected = { ids -> deleteWithUndo(ids) },
+                            onShareSelected = { ids -> shareMultipleTranscripts(ids) },
+                            onAudioSelected = { uri ->
+                                statusError = null
+                                selectedAudio.select(uri.toString())
+                            },
+                            onClearSelectedAudio = {
+                                statusError = null
+                                selectedAudio.select(null)
+                            },
+                            onStartTranscription = { uri, title, withSpeakers ->
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.POST_NOTIFICATIONS,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                statusError = null
+                                val appContext = applicationContext
+                                val modelId = sttModels.model(withSpeakers).id
+                                val newImport = AudioImport(UUID.randomUUID().toString(), uri.toString(), title)
+                                val started = audioImporter.start(newImport) { import ->
+                                    importAudio(
+                                        import = import,
+                                        store = transcriptStore,
+                                        pendingDir = File(appContext.filesDir, IMPORTS_FOLDER),
+                                        modelId = modelId,
+                                        openInput = { appContext.contentResolver.openInputStream(uri) },
+                                        probeDurationSeconds = { file ->
+                                            AudioChunkExtractor(appContext).probeDurationSeconds(Uri.fromFile(file))
+                                        },
+                                        startTranscription = { file ->
+                                            TranscriptionService.start(appContext, import.id, title, file, modelId)
+                                        },
+                                    )
+                                }
+                                if (started) selectedAudio.importStarted(newImport.id, newImport.sourceUri)
+                            },
+                            onCancelTranscription = {
+                                TranscriptionService.cancel(this@MainActivity)
+                            },
+                            onStartRecording = { startRecordingWithPermission(live = false) },
+                            onStartLiveRecording = { startRecordingWithPermission(live = true) },
+                            onPauseRecording = { RecordingService.pause(this@MainActivity) },
+                            onResumeRecording = { RecordingService.resume(this@MainActivity) },
+                            onStopRecording = { RecordingService.stop(this@MainActivity) },
+                            onDiscardRecording = { RecordingService.discard(this@MainActivity) },
+                            onOpenTranscript = { jobId ->
+                                val notice = aiNotices[jobId]
+                                val hasUnseenAnswer = notice?.task == AiTask.CHAT && notice.cardLabel() != null
+                                navigateTo(Screen.Detail(jobId, openChat = hasUnseenAnswer && jobId !in aiTasks))
+                            },
+                            onOpenSettings = {
+                                statusError = null
+                                navigateTo(Screen.Settings)
+                            },
+                        )
+                    }
                 }
                 }
             }

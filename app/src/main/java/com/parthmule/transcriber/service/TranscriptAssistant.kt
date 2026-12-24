@@ -29,25 +29,54 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-internal enum class AiTask { SUMMARY, TRANSLATION, CHAT }
+internal enum class AiTask(val runningLabel: String, val readyLabel: String, val failedLabel: String) {
+    SUMMARY("Summarizing…", "Summary ready", "Couldn't summarize"),
+    TRANSLATION("Translating…", "Translation ready", "Couldn't translate"),
+    CHAT("Answering…", "Answer ready", "Couldn't answer"),
+}
 
 /** The outcome of a finished task, waiting to be shown. */
 internal data class AiNotice(
     val task: AiTask,
     val succeeded: Boolean,
     val message: String,
-    val isShown: Boolean = false,
+    /** A snackbar has said so. */
+    val isAnnounced: Boolean = false,
+    /** The result, or why there is none, was on screen. */
+    val isSeen: Boolean = false,
 ) {
-    /** What to say outside the chat, which itself shows an answer or why there is none. */
+    private val outcome get() = if (succeeded) task.readyLabel else task.failedLabel
+
+    /**
+     * What to say on the transcript, outside the chat, which itself shows an answer or why there is
+     * none. Home does not say why a summary or translation failed, so this still does.
+     */
     fun announcement(): String? = when {
-        isShown -> null
+        isSeen -> null
+        task != AiTask.CHAT && !succeeded -> message
+        isAnnounced -> null
         task != AiTask.CHAT || message == CANCELLED_MESSAGE -> message
-        succeeded -> "Answer ready"
-        else -> "Couldn't answer"
+        else -> outcome
+    }
+
+    /** What the card on Home says until the result is seen. */
+    fun cardLabel(): String? = outcome.takeUnless { isSeen || message == CANCELLED_MESSAGE }
+
+    /** What to say on Home, or null for what the user cancelled. */
+    fun homeAnnouncement(title: String): String? {
+        if (message == CANCELLED_MESSAGE) return null
+        val shortTitle = if (title.length > MAX_TITLE_CHARS) title.take(MAX_TITLE_CHARS) + "…" else title
+        return "$outcome · $shortTitle"
     }
 }
 
 private const val CANCELLED_MESSAGE = "Cancelled. Work already done may still be billed."
+
+private const val MAX_TITLE_CHARS = 40
+
+/** The transcript to announce next on Home. One being deleted has to wait, as Undo may bring it back. */
+internal fun nextToAnnounce(notices: Map<String, AiNotice>, pendingDeleteIds: Set<String>): String? =
+    notices.entries.firstOrNull { !it.value.isAnnounced && it.key !in pendingDeleteIds }?.key
 
 /**
  * Runs at most one AI task per transcript in [scope], outside any screen, so rotating or leaving
@@ -125,12 +154,26 @@ internal class TranscriptAssistant(private val scope: CoroutineScope) {
         clearing.await()
     }
 
+    /** Stops the notice from being announced again. Its result may still be unseen. */
+    fun noticeAnnounced(jobId: String) {
+        _notices.update { notices ->
+            val notice = notices[jobId] ?: return@update notices
+            notices + (jobId to notice.copy(isAnnounced = true))
+        }
+    }
+
+    /** Drops what is left of a deleted transcript. */
+    fun forget(jobId: String) {
+        _questions.update { it - jobId }
+        _notices.update { it - jobId }
+    }
+
     /** Forgets the notice, except why a question failed: the chat shows that until it is asked again. */
-    fun noticeShown(jobId: String) {
+    fun noticeSeen(jobId: String) {
         _notices.update { notices ->
             val notice = notices[jobId]
             if (notice != null && notice.task == AiTask.CHAT && !notice.succeeded) {
-                notices + (jobId to notice.copy(isShown = true))
+                notices + (jobId to notice.copy(isAnnounced = true, isSeen = true))
             } else {
                 notices - jobId
             }

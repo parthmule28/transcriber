@@ -126,6 +126,8 @@ internal fun TranscriptDetailScreen(
     sttModels: SttModelChoice,
     aiTask: AiTask?,
     aiNotice: AiNotice?,
+    /** Whether to show the chat first. Later changes have no effect. */
+    startInChat: Boolean,
     /** Null until loaded. */
     chatMessages: List<TranscriptChatMessageEntity>?,
     chatQuestion: String?,
@@ -149,7 +151,8 @@ internal fun TranscriptDetailScreen(
     onAsk: (TranscriptEntity, String) -> Unit,
     onClearChat: (TranscriptEntity) -> Unit,
     onCancelAi: () -> Unit,
-    onAiNoticeShown: () -> Unit,
+    onAiNoticeAnnounced: () -> Unit,
+    onAiNoticeSeen: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -173,7 +176,7 @@ internal fun TranscriptDetailScreen(
     var fontSizeSp by rememberSaveable { mutableIntStateOf(17) }
 
     var showTranslation by rememberSaveable(transcript.id) { mutableStateOf(false) }
-    var chatOpen by rememberSaveable(transcript.id) { mutableStateOf(false) }
+    var chatOpen by rememberSaveable(transcript.id) { mutableStateOf(startInChat) }
     var summaryExpanded by rememberSaveable(transcript.id) { mutableStateOf(true) }
 
     val translation = transcript.translatedText?.takeIf { it.isNotBlank() }
@@ -382,7 +385,7 @@ internal fun TranscriptDetailScreen(
     if (chatOpen) {
         LaunchedEffect(aiNotice) {
             // Seen here, so it is not announced after closing the chat.
-            if (aiNotice?.task == AiTask.CHAT && !aiNotice.isShown) onAiNoticeShown()
+            if (aiNotice?.task == AiTask.CHAT && !aiNotice.isSeen) onAiNoticeSeen()
         }
         TranscriptChatScreen(
             messages = chatMessages,
@@ -415,7 +418,7 @@ internal fun TranscriptDetailScreen(
     // Ends when the chat opens, so that "Answer ready" does not come back after closing it.
     val noticeScope = rememberCoroutineScope()
     LaunchedEffect(aiNotice) {
-        val announcement = aiNotice?.announcement() ?: return@LaunchedEffect
+        if (aiNotice == null || aiNotice.isSeen) return@LaunchedEffect
         if (aiNotice.succeeded) {
             when (aiNotice.task) {
                 AiTask.SUMMARY -> summaryExpanded = true
@@ -423,16 +426,21 @@ internal fun TranscriptDetailScreen(
                 AiTask.CHAT -> Unit
             }
         }
-        // In its own coroutine: marking the notice as shown restarts this effect.
-        noticeScope.launch {
-            if (aiNotice.task == AiTask.CHAT) {
-                val result = snackbarHostState.showSnackbar(announcement, "Open", duration = SnackbarDuration.Long)
-                if (result == SnackbarResult.ActionPerformed) chatOpen = onOpenChat()
-            } else {
-                snackbarHostState.showSnackbar(announcement)
+        // Null if Home already said all of it.
+        val announcement = aiNotice.announcement()
+        if (announcement != null) {
+            // In its own coroutine: changing the notice restarts this effect.
+            noticeScope.launch {
+                if (aiNotice.task == AiTask.CHAT) {
+                    val result = snackbarHostState.showSnackbar(announcement, "Open", duration = SnackbarDuration.Long)
+                    if (result == SnackbarResult.ActionPerformed) chatOpen = onOpenChat()
+                } else {
+                    snackbarHostState.showSnackbar(announcement)
+                }
             }
         }
-        onAiNoticeShown()
+        // An answer is only seen in the chat.
+        if (aiNotice.task != AiTask.CHAT) onAiNoticeSeen() else if (!aiNotice.isAnnounced) onAiNoticeAnnounced()
     }
 
     if (shareOpen) {

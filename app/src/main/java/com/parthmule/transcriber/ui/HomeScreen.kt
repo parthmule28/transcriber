@@ -51,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -93,6 +94,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.parthmule.transcriber.data.SttModelChoice
 import com.parthmule.transcriber.service.ActiveJobState
+import com.parthmule.transcriber.service.AiNotice
+import com.parthmule.transcriber.service.AiTask
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptSummary
@@ -101,7 +104,7 @@ private const val SHORT_SCREEN_DP = 500
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(
+internal fun HomeScreen(
     sharedAudioUri: Uri?,
     hasApiKey: Boolean,
     zdrAcknowledged: Boolean,
@@ -110,6 +113,8 @@ fun HomeScreen(
     /** Null until loaded. */
     transcripts: List<TranscriptSummary>?,
     pendingDeleteIds: Set<String>,
+    aiTasks: Map<String, AiTask>,
+    aiNotices: Map<String, AiNotice>,
     snackbarHostState: SnackbarHostState,
     searchQuery: String,
     isStartingJob: Boolean,
@@ -622,6 +627,8 @@ fun HomeScreen(
                         val isSelected = item.id in activeSelectedIds
                         TranscriptSummaryCard(
                             item = item,
+                            aiTask = aiTasks[item.id],
+                            aiNotice = aiNotices[item.id],
                             isSelectionMode = isSelectionMode,
                             isSelected = isSelected,
                             onClick = {
@@ -728,6 +735,8 @@ private fun RecordDot(color: Color) {
 @Composable
 private fun TranscriptSummaryCard(
     item: TranscriptSummary,
+    aiTask: AiTask?,
+    aiNotice: AiNotice?,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -812,6 +821,23 @@ private fun TranscriptSummaryCard(
                             text = "· $label",
                             style = MaterialTheme.typography.bodySmall,
                             color = color,
+                        )
+                    }
+                }
+
+                val aiLabel = aiTask?.runningLabel ?: aiNotice?.cardLabel()
+                if (aiLabel != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (aiTask != null) {
+                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                        }
+                        Text(
+                            text = aiLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (aiTask == null && aiNotice?.succeeded == false) colors.error else colors.primary,
                         )
                     }
                 }

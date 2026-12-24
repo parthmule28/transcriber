@@ -56,11 +56,11 @@ internal fun AiActionChips(
     }
 
     @Composable
-    fun ActionChip(task: AiTask, label: String, runningLabel: String) {
+    fun ActionChip(task: AiTask, label: String) {
         val isRunning = runningTask == task
         AssistChip(
             onClick = { onStart(task) },
-            label = { Text(if (isRunning) runningLabel else label) },
+            label = { Text(if (isRunning) task.runningLabel else label) },
             enabled = enabled && runningTask == null,
             leadingIcon = if (isRunning) runningIcon else null,
         )
@@ -73,13 +73,13 @@ internal fun AiActionChips(
         val isAnswering = runningTask == AiTask.CHAT
         AssistChip(
             onClick = onOpenChat,
-            label = { Text(if (isAnswering) "Answering…" else "Ask AI") },
+            label = { Text(if (isAnswering) AiTask.CHAT.runningLabel else "Ask AI") },
             // The chat can be opened again while it answers.
             enabled = isAnswering || (enabled && runningTask == null),
             leadingIcon = if (isAnswering) runningIcon else null,
         )
-        ActionChip(AiTask.SUMMARY, if (hasSummary) "Regenerate" else "Summarize", "Summarizing…")
-        ActionChip(AiTask.TRANSLATION, if (hasTranslation) "Translate again" else "Translate to English", "Translating…")
+        ActionChip(AiTask.SUMMARY, if (hasSummary) "Regenerate" else "Summarize")
+        ActionChip(AiTask.TRANSLATION, if (hasTranslation) "Translate again" else "Translate to English")
         if (runningTask != null) {
             TextButton(onClick = onCancel) { Text("Cancel") }
         }
