@@ -3,6 +3,11 @@ package com.parthmule.transcriber.storage
 import java.io.File
 import java.io.InputStream
 
+/** Whether [audioFile] is a copy of shared or picked audio, rather than a recording made here. */
+internal fun isImportedAudio(audioFile: File): Boolean = audioFile.parentFile?.name == IMPORTS_FOLDER
+
+internal const val IMPORTS_FOLDER = "pending"
+
 /** Copies shared or picked audio into the app. Returns null, leaving no file behind, if that fails. */
 internal fun copyImportedAudio(destination: File, openInput: () -> InputStream?): File? {
     return try {

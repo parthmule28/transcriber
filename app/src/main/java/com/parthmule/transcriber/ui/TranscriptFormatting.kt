@@ -105,6 +105,16 @@ internal fun formatCost(cost: Double): String {
     }
 }
 
+/** A file size in the decimal units that Android's storage settings show. */
+internal fun formatMegabytes(bytes: Long): String {
+    val megabytes = bytes / 1_000_000.0
+    return when {
+        megabytes < 0.1 -> "under 0.1 MB"
+        megabytes < 10 -> String.format(Locale.US, "%.1f MB", megabytes)
+        else -> String.format(Locale.US, "%.0f MB", megabytes)
+    }
+}
+
 internal fun countWords(text: String): Int {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return 0
@@ -197,6 +207,10 @@ internal fun paragraphOffset(text: String, paragraphs: List<String>, index: Int)
     }
     return offset
 }
+
+/** Finished parts keep their kind, and live segments are replaced from a dialog that asks. */
+internal fun canChooseSpeakersOnRetry(completedChunks: Int, hasLiveSegments: Boolean): Boolean =
+    completedChunks == 0 && !hasLiveSegments
 
 /** Label for continuing an unfinished job. Live segments are replaced, so they are never "resumed". */
 internal fun retryLabel(

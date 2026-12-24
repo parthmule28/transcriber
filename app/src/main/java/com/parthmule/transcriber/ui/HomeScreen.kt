@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,11 +45,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.BottomAppBar
+import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -57,6 +61,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -81,29 +86,39 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.parthmule.transcriber.data.SttModelChoice
 import com.parthmule.transcriber.service.ActiveJobState
+import com.parthmule.transcriber.service.AiNotice
+import com.parthmule.transcriber.service.AiTask
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptSummary
 
+private const val SHORT_SCREEN_DP = 500
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(
+internal fun HomeScreen(
     sharedAudioUri: Uri?,
     hasApiKey: Boolean,
     zdrAcknowledged: Boolean,
     activeJob: ActiveJobState?,
     activeRecordingId: String?,
-    transcripts: List<TranscriptSummary>,
+    /** Null until loaded. */
+    transcripts: List<TranscriptSummary>?,
     pendingDeleteIds: Set<String>,
+    aiTasks: Map<String, AiTask>,
+    aiNotices: Map<String, AiNotice>,
     snackbarHostState: SnackbarHostState,
     searchQuery: String,
     isStartingJob: Boolean,
+    sttModels: SttModelChoice,
     updateAvailable: Boolean,
     statusError: String?,
     onSearchQueryChange: (String) -> Unit,
@@ -111,7 +126,7 @@ fun HomeScreen(
     onShareSelected: (List<String>) -> Unit,
     onAudioSelected: (Uri) -> Unit,
     onClearSelectedAudio: () -> Unit,
-    onStartTranscription: (Uri, String) -> Unit,
+    onStartTranscription: (uri: Uri, title: String, withSpeakers: Boolean) -> Unit,
     onCancelTranscription: () -> Unit,
     onStartRecording: () -> Unit,
     onStartLiveRecording: () -> Unit,
@@ -124,7 +139,7 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val listState = rememberLazyListState()
     val readyToTranscribe = hasApiKey && zdrAcknowledged
 
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -133,11 +148,21 @@ fun HomeScreen(
 
     val isRecording = activeRecordingId != null
     val visibleTranscripts = remember(transcripts, activeJob?.jobId, activeRecordingId, pendingDeleteIds) {
-        visibleTranscripts(transcripts, activeJob?.jobId, activeRecordingId, pendingDeleteIds)
+        visibleTranscripts(transcripts.orEmpty(), activeJob?.jobId, activeRecordingId, pendingDeleteIds)
     }
     val visibleIdSet = remember(visibleTranscripts) { visibleTranscripts.map { it.id }.toSet() }
     val activeSelectedIds = remember(selectedIds, visibleIdSet) { selectedIds.intersect(visibleIdSet) }
     val isSelectionMode = activeSelectedIds.isNotEmpty()
+    // In landscape, a large top bar would leave next to nothing for the list.
+    @Suppress("ConfigurationScreenWidthHeight") // Picks a layout, does not size one.
+    val isShort = LocalConfiguration.current.screenHeightDp < SHORT_SCREEN_DP
+    // The selection bar stays, so it must not take part in scrolling.
+    val canBarScroll = { !isSelectionMode }
+    val scrollBehavior = if (isShort) {
+        TopAppBarDefaults.enterAlwaysScrollBehavior(canScroll = canBarScroll)
+    } else {
+        TopAppBarDefaults.exitUntilCollapsedScrollBehavior(canScroll = canBarScroll)
+    }
     val canSearch = visibleTranscripts.isNotEmpty() || searchQuery.isNotBlank()
     val filteredTranscripts = visibleTranscripts
 
@@ -155,6 +180,23 @@ fun HomeScreen(
 
     val displayName = remember(sharedAudioUri) {
         sharedAudioUri?.let { uri -> resolveDisplayName(context.contentResolver, uri) }
+    }
+
+    // Kept here because the card leaves the composition when it is scrolled away.
+    var speakersChosen by rememberSaveable(sharedAudioUri?.toString()) { mutableStateOf<Boolean?>(null) }
+
+    val topCards = listOfNotNull(
+        statusError?.let { "error $it" },
+        sharedAudioUri?.takeIf { activeJob == null }?.let { "shared $it" },
+        activeRecordingId?.let { "recording $it" },
+        activeJob?.let { "job ${it.jobId}" },
+    )
+    var knownTopCards by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(topCards) {
+        // The list keeps its place when a card is added above it, which would hide the new card.
+        // Not animated, so that a scroll in progress cannot stop it.
+        if (!knownTopCards.containsAll(topCards)) listState.requestScrollToItem(0)
+        knownTopCards = topCards
     }
 
     val colors = MaterialTheme.colorScheme
@@ -183,12 +225,15 @@ fun HomeScreen(
     }
 
     Scaffold(
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.withSideCutout(),
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
+            val topBarInsets = TopAppBarDefaults.windowInsets.withSideCutout()
             if (isSelectionMode) {
                 val allSelected = activeSelectedIds.size == visibleTranscripts.size && visibleTranscripts.isNotEmpty()
                 TopAppBar(
+                    windowInsets = topBarInsets,
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = colors.surfaceContainerHigh,
                     ),
@@ -232,41 +277,52 @@ fun HomeScreen(
                     },
                 )
             } else {
-                LargeTopAppBar(
-                    title = { Text("Transcriber") },
-                    actions = {
-                        if (canSearch) {
-                            IconButton(
-                                onClick = {
-                                    if (searchOpen) {
-                                        searchOpen = false
-                                        onSearchQueryChange("")
-                                    } else {
-                                        searchOpen = true
-                                    }
+                val actions: @Composable RowScope.() -> Unit = {
+                    if (canSearch) {
+                        IconButton(
+                            onClick = {
+                                if (searchOpen) {
+                                    searchOpen = false
+                                    onSearchQueryChange("")
+                                } else {
+                                    searchOpen = true
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = if (searchOpen) "Close search" else "Search",
+                            )
+                        }
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        BadgedBox(badge = { if (updateAvailable) Badge() }) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = if (updateAvailable) {
+                                    "Settings, update available"
+                                } else {
+                                    "Settings"
                                 },
-                            ) {
-                                Icon(
-                                    imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
-                                    contentDescription = if (searchOpen) "Close search" else "Search",
-                                )
-                            }
+                            )
                         }
-                        IconButton(onClick = onOpenSettings) {
-                            BadgedBox(badge = { if (updateAvailable) Badge() }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Settings,
-                                    contentDescription = if (updateAvailable) {
-                                        "Settings, update available"
-                                    } else {
-                                        "Settings"
-                                    },
-                                )
-                            }
-                        }
-                    },
-                    scrollBehavior = scrollBehavior,
-                )
+                    }
+                }
+                if (isShort) {
+                    TopAppBar(
+                        title = { Text("Transcriber") },
+                        actions = actions,
+                        windowInsets = topBarInsets,
+                        scrollBehavior = scrollBehavior,
+                    )
+                } else {
+                    LargeTopAppBar(
+                        title = { Text("Transcriber") },
+                        actions = actions,
+                        windowInsets = topBarInsets,
+                        scrollBehavior = scrollBehavior,
+                    )
+                }
             }
         },
         bottomBar = {
@@ -313,18 +369,17 @@ fun HomeScreen(
                 )
             }
 
-            val showPinnedArea = statusError != null ||
-                (sharedAudioUri != null && activeJob == null) ||
-                isRecording ||
-                activeJob != null
-            if (showPinnedArea) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (statusError != null) {
+            // An empty list would forget the scroll position restored after a rotation.
+            if (transcripts != null) LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (statusError != null) {
+                    item(key = "error") {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
@@ -338,9 +393,12 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
 
-                    if (sharedAudioUri != null && activeJob == null) {
+                if (sharedAudioUri != null && activeJob == null) {
+                    item(key = "shared") {
                         val resolvedTitle = displayName ?: sharedAudioUri.lastPathSegment ?: "Audio recording"
+                        val withSpeakers = speakersChosen ?: sttModels.speakersByDefault
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
@@ -370,6 +428,12 @@ fun HomeScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSecondaryContainer,
                                     )
+                                } else {
+                                    SpeakerChoice(
+                                        models = sttModels,
+                                        withSpeakers = withSpeakers,
+                                        onChange = { speakersChosen = it },
+                                    )
                                 }
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -377,7 +441,7 @@ fun HomeScreen(
                                 ) {
                                     if (readyToTranscribe) {
                                         Button(
-                                            onClick = { onStartTranscription(sharedAudioUri, resolvedTitle) },
+                                            onClick = { onStartTranscription(sharedAudioUri, resolvedTitle, withSpeakers) },
                                             enabled = !isStartingJob,
                                         ) {
                                             Text(if (isStartingJob) "Starting…" else "Transcribe")
@@ -394,8 +458,10 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
 
-                    if (isRecording) {
+                if (isRecording) {
+                    item(key = "recording") {
                         ActiveRecordingCard(
                             onPause = onPauseRecording,
                             onResume = onResumeRecording,
@@ -409,8 +475,10 @@ fun HomeScreen(
                             },
                         )
                     }
+                }
 
-                    if (activeJob != null) {
+                if (activeJob != null) {
+                    item(key = "job") {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
@@ -482,109 +550,102 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-
-            if (!readyToTranscribe) {
-                item(key = "setup") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerHigh),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                if (!readyToTranscribe) {
+                    item(key = "setup") {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerHigh),
                         ) {
-                            Text(
-                                text = "Finish setup",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                text = if (!hasApiKey) {
-                                    "Add your OpenRouter API key in Settings to start transcribing."
-                                } else {
-                                    "Confirm Zero Data Retention (ZDR) in Settings to start transcribing."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                            TextButton(
-                                onClick = onOpenSettings,
-                                contentPadding = PaddingValues(0.dp),
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Open Settings")
+                                Text(
+                                    text = "Finish setup",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = if (!hasApiKey) {
+                                        "Add your OpenRouter API key in Settings to start transcribing."
+                                    } else {
+                                        "Confirm Zero Data Retention (ZDR) in Settings to start transcribing."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                TextButton(
+                                    onClick = onOpenSettings,
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
+                                    Text("Open Settings")
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if (visibleTranscripts.isEmpty() && searchQuery.isNotBlank()) {
-                item(key = "no-results") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 48.dp, horizontal = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "No matching recordings",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
+                if (visibleTranscripts.isEmpty() && searchQuery.isNotBlank()) {
+                    item(key = "no-results") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp, horizontal = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No matching recordings",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
-                }
-            } else if (visibleTranscripts.isEmpty() && activeJob == null && !isRecording) {
-                item(key = "empty") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 72.dp, horizontal = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "No recordings yet.\nTap Record to capture audio, or Add file to pick one.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
+                } else if (visibleTranscripts.isEmpty() && activeJob == null && !isRecording) {
+                    item(key = "empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 72.dp, horizontal = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No recordings yet.\nTap Record to capture audio, or Add file to pick one.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
-                }
-            } else {
-                items(
-                    items = filteredTranscripts,
-                    key = { it.id },
-                    contentType = { "summary" },
-                ) { item ->
-                    val isSelected = item.id in activeSelectedIds
-                    TranscriptSummaryCard(
-                        item = item,
-                        isSelectionMode = isSelectionMode,
-                        isSelected = isSelected,
-                        onClick = {
-                            if (isSelectionMode) {
+                } else {
+                    items(
+                        items = filteredTranscripts,
+                        key = { it.id },
+                        contentType = { "summary" },
+                    ) { item ->
+                        val isSelected = item.id in activeSelectedIds
+                        TranscriptSummaryCard(
+                            item = item,
+                            aiTask = aiTasks[item.id],
+                            aiNotice = aiNotices[item.id],
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isSelectionMode) {
+                                    selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                } else {
+                                    onOpenTranscript(item.id)
+                                }
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
-                            } else {
-                                onOpenTranscript(item.id)
-                            }
-                        },
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
-        }
         }
     }
 }
@@ -597,7 +658,10 @@ private fun CreateBar(
     onLive: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    BottomAppBar(contentPadding = PaddingValues(horizontal = 12.dp)) {
+    BottomAppBar(
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        windowInsets = BottomAppBarDefaults.windowInsets.withSideCutout(),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -671,6 +735,8 @@ private fun RecordDot(color: Color) {
 @Composable
 private fun TranscriptSummaryCard(
     item: TranscriptSummary,
+    aiTask: AiTask?,
+    aiNotice: AiNotice?,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -755,6 +821,23 @@ private fun TranscriptSummaryCard(
                             text = "· $label",
                             style = MaterialTheme.typography.bodySmall,
                             color = color,
+                        )
+                    }
+                }
+
+                val aiLabel = aiTask?.runningLabel ?: aiNotice?.cardLabel()
+                if (aiLabel != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (aiTask != null) {
+                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                        }
+                        Text(
+                            text = aiLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (aiTask == null && aiNotice?.succeeded == false) colors.error else colors.primary,
                         )
                     }
                 }

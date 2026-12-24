@@ -227,4 +227,89 @@ class ApiKeyStoreTest {
 
         assertNull(ApiKeyStore(prefs, ReversingFakeCipher()).availableUpdate("0.4.0"))
     }
+
+    private val turbo = "openai/whisper-large-v3-turbo"
+    private val whisper = "openai/whisper-large-v3"
+    private val nemotron = "nvidia/nemotron-3.5-transcribe"
+    private val scribe = "elevenlabs/scribe-v3"
+
+    private fun SttModelChoice.ids() = Triple(plain.id, withSpeakers.id, speakersByDefault)
+
+    @Test
+    fun modelChoice_followsTheModelInSettings() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        assertEquals(Triple(turbo, nemotron, false), store.sttModelChoice().ids())
+
+        store.setSelectedModelId(scribe)
+
+        val choice = store.sttModelChoice()
+        assertEquals(Triple(turbo, scribe, true), choice.ids())
+        assertEquals(scribe, choice.model(withSpeakers = true).id)
+        assertEquals(turbo, choice.model(withSpeakers = false).id)
+    }
+
+    @Test
+    fun modelChoice_remembersThePreferredModelOfTheOtherKind() {
+        val prefs = InMemoryKeyValueStore()
+        // Chosen in a version that only stored the selection.
+        prefs.putString("selected_model_id", whisper)
+        val store = ApiKeyStore(prefs, ReversingFakeCipher())
+
+        store.setSelectedModelId(nemotron)
+        store.setSelectedModelId(scribe)
+        assertEquals(Triple(whisper, scribe, true), store.sttModelChoice().ids())
+
+        store.setSelectedModelId(turbo)
+        assertEquals(Triple(turbo, scribe, false), store.sttModelChoice().ids())
+    }
+
+    @Test
+    fun modelChoice_ignoresRetiredModels() {
+        val prefs = InMemoryKeyValueStore()
+        prefs.putString("selected_model_id", "retired/model")
+        prefs.putString("other_kind_model_id", "retired/speakers")
+
+        assertEquals(Triple(turbo, nemotron, false), ApiKeyStore(prefs, ReversingFakeCipher()).sttModelChoice().ids())
+    }
+
+    @Test
+    fun modelChoice_retriesTheKindTheJobStartedWith() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        assertTrue(store.sttModelChoice().hadSpeakers(nemotron))
+        assertFalse(store.sttModelChoice().hadSpeakers(whisper))
+
+        store.setSelectedModelId(scribe)
+        assertFalse("Settings must not add speakers halfway", store.sttModelChoice().hadSpeakers(turbo))
+        assertTrue("unknown models follow Settings", store.sttModelChoice().hadSpeakers("retired/model"))
+    }
+
+    @Test
+    fun modelChoice_resumesWithTheSameModelWhateverSettingsSay() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.setSelectedModelId(scribe)
+        store.setSelectedModelId(whisper)
+
+        val choice = store.sttModelChoice()
+        assertEquals("not the pricier Scribe", nemotron, choice.resumeModelId(nemotron))
+        assertEquals(turbo, choice.resumeModelId(turbo))
+        assertEquals(whisper, choice.resumeModelId("retired/model"))
+    }
+
+    @Test
+    fun modelPrices_areShortEnoughForOneLine() {
+        assertEquals(
+            listOf("$0.012/hr", "$0.027/hr", "$0.06/hr", "$0.20/hr"),
+            CuratedSttModels.ALL.map { it.price },
+        )
+    }
+
+    @Test
+    fun jobModel_isTheChosenOneOrElseTheOneInSettings() {
+        val store = ApiKeyStore(InMemoryKeyValueStore(), ReversingFakeCipher())
+        store.setSelectedModelId(whisper)
+
+        assertEquals(nemotron, store.jobModelId(nemotron))
+        assertEquals(whisper, store.jobModelId(null))
+        assertEquals(whisper, store.jobModelId("retired/model"))
+    }
 }

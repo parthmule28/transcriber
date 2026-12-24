@@ -34,10 +34,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -115,8 +117,10 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.withSideCutout(),
         topBar = {
             TopAppBar(
+                windowInsets = TopAppBarDefaults.windowInsets.withSideCutout(),
                 title = { Text("Settings") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -355,21 +359,20 @@ fun SettingsScreen(
                             onSelect = {
                                 selectedModelId = model.id
                                 apiKeyStore.setSelectedModelId(model.id)
+                                onSettingsChanged()
                             },
                             showDivider = index < CuratedSttModels.ALL.lastIndex,
                         )
                     }
                 }
             }
-            if (CuratedSttModels.ALL.any { it.id == selectedModelId && it.supportsDiarization }) {
-                Text(
-                    text = "Speaker labels are consistent within 5-minute chunks; longer recordings may re-number " +
-                        "speakers across chunks.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
-            }
+            Text(
+                text = "You can still choose With speakers for each transcription. Speaker labels are consistent " +
+                    "within 5-minute chunks; longer recordings may re-number speakers across chunks.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
 
             Text(
                 text = "Language",

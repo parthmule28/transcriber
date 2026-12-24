@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
+import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -49,12 +53,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -81,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parthmule.transcriber.data.CuratedSttModels
+import com.parthmule.transcriber.data.SttModelChoice
 import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.domain.SpeakerNames
 import com.parthmule.transcriber.domain.TranscriptAssembler
@@ -94,6 +103,7 @@ import com.parthmule.transcriber.storage.ExportCache
 import com.parthmule.transcriber.storage.JobStatus
 import com.parthmule.transcriber.storage.TranscriptChatMessageEntity
 import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.storage.isImportedAudio
 import java.io.File
 import java.io.IOException
 import java.text.NumberFormat
@@ -113,8 +123,11 @@ internal fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
     isThisJobActive: Boolean,
+    sttModels: SttModelChoice,
     aiTask: AiTask?,
     aiNotice: AiNotice?,
+    /** Whether to show the chat first. Later changes have no effect. */
+    startInChat: Boolean,
     /** Null until loaded. */
     chatMessages: List<TranscriptChatMessageEntity>?,
     chatQuestion: String?,
@@ -128,8 +141,9 @@ internal fun TranscriptDetailScreen(
     onBack: () -> Unit,
     onRename: (TranscriptEntity, String) -> Unit,
     onRenameSpeaker: (TranscriptEntity, String, String) -> Unit,
-    onRetry: (TranscriptEntity) -> Unit,
-    onRetranscribe: (TranscriptEntity) -> Unit,
+    onRetry: (transcript: TranscriptEntity, modelId: String) -> Unit,
+    onRetranscribe: (transcript: TranscriptEntity, withSpeakers: Boolean) -> Unit,
+    onRemoveAudio: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
     onStartAi: (TranscriptEntity, AiTask) -> Unit,
     /** Returns false if AI is not set up yet, after showing where to do it. */
@@ -137,7 +151,8 @@ internal fun TranscriptDetailScreen(
     onAsk: (TranscriptEntity, String) -> Unit,
     onClearChat: (TranscriptEntity) -> Unit,
     onCancelAi: () -> Unit,
-    onAiNoticeShown: () -> Unit,
+    onAiNoticeAnnounced: () -> Unit,
+    onAiNoticeSeen: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -148,6 +163,7 @@ internal fun TranscriptDetailScreen(
 
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmRemoveAudio by remember { mutableStateOf(false) }
     var confirmRetranscribe by remember { mutableStateOf(false) }
     var shareOpen by remember { mutableStateOf(false) }
     var confirmResume by remember { mutableStateOf(false) }
@@ -160,7 +176,7 @@ internal fun TranscriptDetailScreen(
     var fontSizeSp by rememberSaveable { mutableIntStateOf(17) }
 
     var showTranslation by rememberSaveable(transcript.id) { mutableStateOf(false) }
-    var chatOpen by rememberSaveable(transcript.id) { mutableStateOf(false) }
+    var chatOpen by rememberSaveable(transcript.id) { mutableStateOf(startInChat) }
     var summaryExpanded by rememberSaveable(transcript.id) { mutableStateOf(true) }
 
     val translation = transcript.translatedText?.takeIf { it.isNotBlank() }
@@ -251,6 +267,19 @@ internal fun TranscriptDetailScreen(
         totalChunks = transcript.totalChunks,
         durationSeconds = transcript.durationSeconds,
     )
+
+    val canChooseSpeakers = canRetry && canChooseSpeakersOnRetry(transcript.completedChunks, hasLiveSegments)
+    var retrySpeakersChosen by rememberSaveable(transcript.id) { mutableStateOf<Boolean?>(null) }
+    // Nothing was chosen yet for a recording saved for later. Anything else keeps the kind it has.
+    val isUndecided = transcript.status == JobStatus.RECORDED.name &&
+        cachedAudioFile != null && !isImportedAudio(cachedAudioFile)
+    val retryWithSpeakers = retrySpeakersChosen
+        ?: if (isUndecided) sttModels.speakersByDefault else sttModels.hadSpeakers(transcript.modelId)
+    val retryModelId = if (canChooseSpeakers) {
+        sttModels.model(retryWithSpeakers).id
+    } else {
+        sttModels.resumeModelId(transcript.modelId)
+    }
 
     val paragraphs by produceState(
         initialValue = emptyList<TimedParagraph>(),
@@ -354,6 +383,10 @@ internal fun TranscriptDetailScreen(
 
     // Below the player, so that opening and closing the chat does not interrupt playback.
     if (chatOpen) {
+        LaunchedEffect(aiNotice) {
+            // Seen here, so it is not announced after closing the chat.
+            if (aiNotice?.task == AiTask.CHAT && !aiNotice.isSeen) onAiNoticeSeen()
+        }
         TranscriptChatScreen(
             messages = chatMessages,
             question = chatQuestion,
@@ -382,9 +415,10 @@ internal fun TranscriptDetailScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 600 }
     }
 
+    // Ends when the chat opens, so that "Answer ready" does not come back after closing it.
+    val noticeScope = rememberCoroutineScope()
     LaunchedEffect(aiNotice) {
-        // The chat shows its own, and keeps it with the question.
-        if (aiNotice == null || aiNotice.task == AiTask.CHAT) return@LaunchedEffect
+        if (aiNotice == null || aiNotice.isSeen) return@LaunchedEffect
         if (aiNotice.succeeded) {
             when (aiNotice.task) {
                 AiTask.SUMMARY -> summaryExpanded = true
@@ -392,9 +426,21 @@ internal fun TranscriptDetailScreen(
                 AiTask.CHAT -> Unit
             }
         }
-        // In its own coroutine: marking the notice as shown restarts this effect.
-        scope.launch { snackbarHostState.showSnackbar(aiNotice.message) }
-        onAiNoticeShown()
+        // Null if Home already said all of it.
+        val announcement = aiNotice.announcement()
+        if (announcement != null) {
+            // In its own coroutine: changing the notice restarts this effect.
+            noticeScope.launch {
+                if (aiNotice.task == AiTask.CHAT) {
+                    val result = snackbarHostState.showSnackbar(announcement, "Open", duration = SnackbarDuration.Long)
+                    if (result == SnackbarResult.ActionPerformed) chatOpen = onOpenChat()
+                } else {
+                    snackbarHostState.showSnackbar(announcement)
+                }
+            }
+        }
+        // An answer is only seen in the chat.
+        if (aiNotice.task != AiTask.CHAT) onAiNoticeSeen() else if (!aiNotice.isAnnounced) onAiNoticeAnnounced()
     }
 
     if (shareOpen) {
@@ -423,7 +469,7 @@ internal fun TranscriptDetailScreen(
                 TextButton(
                     onClick = {
                         confirmResume = false
-                        onRetry(transcript)
+                        onRetry(transcript, retryModelId)
                     },
                 ) {
                     Text("Continue")
@@ -471,17 +517,24 @@ internal fun TranscriptDetailScreen(
     }
 
     if (confirmRetranscribe) {
+        var withSpeakers by remember { mutableStateOf(sttModels.speakersByDefault) }
         AlertDialog(
             onDismissRequest = { confirmRetranscribe = false },
             title = { Text("Re-transcribe audio?") },
             text = {
-                Text("This replaces the current text and removes any summary and translation. Every part is transcribed and billed again using the model and language selected in Settings.")
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("This replaces the current text and removes any summary and translation. Every part is transcribed and billed again, in the language selected in Settings.")
+                    SpeakerChoice(models = sttModels, withSpeakers = withSpeakers, onChange = { withSpeakers = it })
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         confirmRetranscribe = false
-                        onRetranscribe(transcript)
+                        onRetranscribe(transcript, withSpeakers)
                     },
                 ) {
                     Text("Re-transcribe")
@@ -489,6 +542,40 @@ internal fun TranscriptDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmRetranscribe = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (confirmRemoveAudio && cachedAudioFile != null) {
+        val size = remember(cachedAudioFile) { formatMegabytes(cachedAudioFile.length()) }
+        val source = if (isImportedAudio(cachedAudioFile)) {
+            "This is the app's own copy, so the file you added stays where it is."
+        } else {
+            "This recording exists only in this app and cannot be brought back."
+        }
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAudio = false },
+            title = { Text("Remove audio?") },
+            text = {
+                Text(
+                    "This frees $size. The transcript, summary and chat stay, but you can no longer play the audio " +
+                        "or transcribe it again. $source",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoveAudio = false
+                        onRemoveAudio(transcript)
+                    },
+                ) {
+                    Text("Remove", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveAudio = false }) {
                     Text("Cancel")
                 }
             },
@@ -519,6 +606,7 @@ internal fun TranscriptDetailScreen(
     }
 
     Scaffold(
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.withSideCutout(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (player != null && player.isPlaying && isPlayerScrolledAway) {
@@ -532,6 +620,7 @@ internal fun TranscriptDetailScreen(
         },
         topBar = {
             TopAppBar(
+                windowInsets = TopAppBarDefaults.windowInsets.withSideCutout(),
                 title = {
                     Text(
                         text = transcript.title,
@@ -606,6 +695,16 @@ internal fun TranscriptDetailScreen(
                                     enabled = canChangeText,
                                 )
                             }
+                            if (cachedAudioFile != null && transcript.status == JobStatus.COMPLETED.name) {
+                                DropdownMenuItem(
+                                    text = { Text("Remove audio") },
+                                    onClick = {
+                                        menuOpen = false
+                                        confirmRemoveAudio = true
+                                    },
+                                    enabled = !isThisJobActive,
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Delete") },
                                 onClick = {
@@ -622,6 +721,7 @@ internal fun TranscriptDetailScreen(
         },
         bottomBar = {
             BottomAppBar(
+                windowInsets = BottomAppBarDefaults.windowInsets.withSideCutout(),
                 actions = {
                     TextButton(
                         onClick = { fontSizeSp = (fontSizeSp - 2).coerceAtLeast(14) },
@@ -670,6 +770,7 @@ internal fun TranscriptDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding(),
         ) {
             AnimatedVisibility(visible = searchOpen) {
@@ -767,6 +868,14 @@ internal fun TranscriptDetailScreen(
                             AudioPlayerCard(player)
                         }
 
+                        if (canChooseSpeakers) {
+                            SpeakerChoice(
+                                models = sttModels,
+                                withSpeakers = retryWithSpeakers,
+                                onChange = { retrySpeakersChosen = it },
+                            )
+                        }
+
                         if (canRetry) {
                             Button(
                                 onClick = {
@@ -780,7 +889,7 @@ internal fun TranscriptDetailScreen(
                                             TranscriptAssembler.isEdited(transcript.transcriptText, loadChunks())
                                         }
                                         val losesAiResults = transcript.summaryText != null || transcript.translatedText != null
-                                        if (edited || losesAiResults) confirmResume = true else onRetry(transcript)
+                                        if (edited || losesAiResults) confirmResume = true else onRetry(transcript, retryModelId)
                                     }
                                 },
                                 enabled = !isJobRunning && aiTask == null,
@@ -807,7 +916,7 @@ internal fun TranscriptDetailScreen(
                                 enabled = !isJobRunning && aiTask == null,
                                 contentPadding = PaddingValues(0.dp),
                             ) {
-                                Text(if (canRetry) "Start over with current settings" else "Re-transcribe with current settings")
+                                Text(if (canRetry) "Start over" else "Re-transcribe")
                             }
                         }
 
