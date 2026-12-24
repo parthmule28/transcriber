@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,11 +48,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -65,6 +71,12 @@ import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.network.Release
 import com.parthmule.transcriber.network.TranscriptionApi
 import com.parthmule.transcriber.network.UpdateCheckResult
+import com.parthmule.transcriber.service.LibraryInfo
+import com.parthmule.transcriber.service.LibraryTask
+import com.parthmule.transcriber.service.LibraryTaskState
+import com.parthmule.transcriber.service.counted
+import com.parthmule.transcriber.service.describe
+import java.time.LocalDate
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,10 +86,14 @@ private const val OPENROUTER_KEYS_URL = "https://openrouter.ai/settings/keys"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     apiKeyStore: ApiKeyStore,
     apiClient: TranscriptionApi,
     availableUpdate: Release?,
+    library: LibraryInfo?,
+    libraryTask: LibraryTaskState,
+    onExportAll: (Uri) -> Unit,
+    onRemoveCompletedAudio: () -> Unit,
     onCheckForUpdates: suspend () -> UpdateCheckResult,
     onBack: () -> Unit,
     onSettingsChanged: () -> Unit = {},
@@ -446,6 +462,14 @@ fun SettingsScreen(
             }
 
             Text(
+                text = "Data & Storage",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.primary,
+                modifier = Modifier.padding(start = 8.dp, top = 12.dp),
+            )
+            DataStorageCard(library, libraryTask, onExportAll, onRemoveCompletedAudio)
+
+            Text(
                 text = "About",
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.primary,
@@ -503,6 +527,112 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+/** [library] is null while it is being read. */
+@Composable
+private fun DataStorageCard(
+    library: LibraryInfo?,
+    task: LibraryTaskState,
+    onExportAll: (Uri) -> Unit,
+    onRemoveCompletedAudio: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val isIdle = !task.isRunning
+    val audio = library?.completedAudio
+    var confirmRemoval by rememberSaveable { mutableStateOf(false) }
+    val backupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown"),
+    ) { uri -> if (uri != null) onExportAll(uri) }
+
+    if (confirmRemoval && audio != null && audio.count > 0) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoval = false },
+            title = { Text("Remove completed audio?") },
+            text = {
+                Text(
+                    "This frees ${formatMegabytes(audio.bytes)} from ${counted(audio.count, "recording")}. " +
+                        "Transcripts, summaries and chats stay, but you can no longer play this audio or transcribe " +
+                        "it again. Recordings made in this app cannot be brought back.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoval = false
+                        onRemoveCompletedAudio()
+                    },
+                ) {
+                    Text("Remove", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoval = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column {
+                Text(text = "Backup", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = if (library?.transcriptCount == 0) {
+                        "There are no transcripts to export yet."
+                    } else {
+                        "Save every transcript, summary and chat as one readable file, for example before " +
+                            "changing phones. Audio is not included, and the file cannot be loaded back into the app."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(
+                onClick = { backupLauncher.launch("transcriber-backup-${LocalDate.now()}.md") },
+                enabled = isIdle && library != null && library.transcriptCount > 0,
+            ) {
+                Text(if (task.isRunning && task.task == LibraryTask.EXPORT) "Exporting…" else "Export all transcripts")
+            }
+
+            TaskMessage(task, LibraryTask.EXPORT)
+
+            HorizontalDivider(color = colors.outlineVariant)
+
+            Column {
+                Text(text = "Audio", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = audio?.describe() ?: "Checking…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(
+                onClick = { confirmRemoval = true },
+                enabled = isIdle && audio != null && audio.count > 0,
+            ) {
+                Text(if (task.isRunning && task.task == LibraryTask.REMOVE_AUDIO) "Removing…" else "Remove completed audio")
+            }
+            TaskMessage(task, LibraryTask.REMOVE_AUDIO)
+        }
+    }
+}
+
+/** How [task] ended, below its button and read aloud by TalkBack. */
+@Composable
+private fun TaskMessage(state: LibraryTaskState, task: LibraryTask) {
+    val message = state.message?.takeIf { state.task == task } ?: return
+    Text(
+        text = message,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodyMedium,
+    )
 }
 
 @Composable

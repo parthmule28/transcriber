@@ -611,7 +611,7 @@ internal fun HomeScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "No recordings yet.\nTap Record to capture audio, or Add file to pick one.",
+                                text = "No recordings yet.\nTap Record, Add file, or share a voice note from WhatsApp.",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.onSurfaceVariant,
                                 textAlign = TextAlign.Center,

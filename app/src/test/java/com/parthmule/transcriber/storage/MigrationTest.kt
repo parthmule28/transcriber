@@ -2,8 +2,13 @@ package com.parthmule.transcriber.storage
 
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.io.File
 import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -119,4 +124,43 @@ class MigrationTest {
             sqlOf(MIGRATION_3_4),
         )
     }
+
+    /** The committed schema is what Room checks a migrated database against when it opens it. */
+    @Test
+    fun allMigrations_leadToTheCommittedSchema() {
+        val database = Json.parseToJsonElement(
+            File("schemas/com.parthmule.transcriber.storage.TranscriptDatabase/4.json").readText(),
+        ).jsonObject.getValue("database").jsonObject
+        assertEquals("4", database.getValue("version").jsonPrimitive.content)
+        val tables = database.getValue("entities").jsonArray.map { it.jsonObject }
+            .associateBy { it.getValue("tableName").jsonPrimitive.content }
+        assertEquals(
+            setOf("transcripts", "transcript_chunks", "transcript_segments", "transcript_chat_messages"),
+            tables.keys,
+        )
+
+        val statements = sqlOf(MIGRATION_1_2) + sqlOf(MIGRATION_2_3) + sqlOf(MIGRATION_3_4)
+        val columns = tables.getValue("transcripts").getValue("fields").jsonArray.map { it.jsonObject }.associate {
+            it.getValue("columnName").jsonPrimitive.content to
+                (it.getValue("affinity").jsonPrimitive.content to (it["notNull"]?.jsonPrimitive?.content == "true"))
+        }
+        val added = statements.filter { "ADD COLUMN" in it }
+        assertEquals("version 1 had 13 columns", 13, columns.size - added.size)
+        for (sql in added) {
+            val (name, type) = sql.substringAfter("ADD COLUMN ").split(" ")
+            assertEquals(name, type to false, columns[name])
+        }
+
+        val created = listOf("transcript_segments", "transcript_chat_messages").flatMap { name ->
+            val table = tables.getValue(name)
+            val indices = table.getValue("indices").jsonArray.map { it.jsonObject }
+            (listOf(table) + indices).map {
+                it.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", name).normalizedSql()
+            }
+        }
+        assertEquals(created, statements.filter { it.startsWith("CREATE") }.map { it.normalizedSql() })
+    }
+
+    /** Room writes the same SQL with quotes and other spacing. */
+    private fun String.normalizedSql() = replace("`", "").replace(Regex("\\s+"), "").lowercase()
 }

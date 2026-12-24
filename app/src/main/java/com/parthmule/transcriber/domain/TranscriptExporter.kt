@@ -1,7 +1,11 @@
 package com.parthmule.transcriber.domain
 
 import com.parthmule.transcriber.data.CuratedSttModels
+import com.parthmule.transcriber.storage.JobStatus
+import com.parthmule.transcriber.storage.TranscriptChatMessageEntity
 import com.parthmule.transcriber.storage.TranscriptEntity
+import com.parthmule.transcriber.storage.TranscriptStore
+import com.parthmule.transcriber.ui.buildTimedParagraphs
 import com.parthmule.transcriber.ui.formatDuration
 import com.parthmule.transcriber.ui.splitIntoDisplayParagraphs
 import java.text.SimpleDateFormat
@@ -10,8 +14,13 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 
-/** Formats a transcript as the content of a shareable file. */
+/** [unreadable] transcripts are only named in the backup. */
+data class BackupResult(val written: Int, val unreadable: Int)
+
+/** Formats transcripts as the content of a shareable file. */
 object TranscriptExporter {
     private val WHITESPACE = Regex("\\s+")
     private val UNSAFE_FILENAME_CHARS = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
@@ -31,20 +40,97 @@ object TranscriptExporter {
         locale: Locale = Locale.getDefault(),
         timeZone: TimeZone = TimeZone.getDefault(),
     ): String {
+        val summary = summaryToMarkdown(transcript)
+        val blocks = headerToMarkdown(transcript, locale, timeZone) + summary +
+            (if (summary.isEmpty()) emptyList() else listOf("## Transcript")) +
+            splitIntoDisplayParagraphs(transcript.transcriptText)
+        return blocks.joinToString("\n\n", postfix = "\n")
+    }
+
+    private fun headerToMarkdown(transcript: TranscriptEntity, locale: Locale, timeZone: TimeZone): List<String> {
         val date = SimpleDateFormat("MMM d, yyyy", locale)
             .apply { this.timeZone = timeZone }
             .format(Date(transcript.createdAtMillis))
         val duration = transcript.durationSeconds.takeIf { it > 0.0 }?.let(::formatDuration)
         val model = CuratedSttModels.ALL.firstOrNull { it.id == transcript.modelId }?.displayName
             ?: transcript.modelId
-        val summary = TranscriptSummaryParser.fromStorage(
-            transcript.suggestedTitle, transcript.summaryText, transcript.actionItemsJson,
-        )
-        val blocks = listOf(
-            "# ${transcript.title}",
-            listOfNotNull(date, duration, model).joinToString(" · "),
-        ) + summary?.let(::summaryToMarkdown).orEmpty() + splitIntoDisplayParagraphs(transcript.transcriptText)
-        return blocks.joinToString("\n\n", postfix = "\n")
+        return listOf("# ${transcript.title}", listOfNotNull(date, duration, model).joinToString(" · "))
+    }
+
+    /**
+     * Writes every transcript with its summary, translation and chat to [out] as one Markdown
+     * document, newest first, leaving out the IDs in [except]. Only one transcript is in memory at a time.
+     */
+    suspend fun writeBackup(
+        store: TranscriptStore,
+        out: Appendable,
+        except: Set<String> = emptySet(),
+        locale: Locale = Locale.getDefault(),
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): BackupResult {
+        var written = 0
+        var unreadable = 0
+        for (listed in store.observeSummaries().first()) {
+            if (listed.id in except) continue
+            val blocks = try {
+                val transcript = store.getTranscript(listed.id) ?: continue // Deleted in the meantime.
+                backupBlocks(
+                    transcript, store.getSegments(listed.id), store.getChatMessages(listed.id), locale, timeZone,
+                ).also { written++ }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Android cannot read rows over 2 MB. One of those must not cost the rest of the backup.
+                unreadable++
+                listOf("# ${listed.title}", "*This recording could not be read, so its text is missing here.*")
+            }
+            if (written + unreadable > 1) out.append("\n---\n\n")
+            blocks.forEachIndexed { index, block ->
+                if (index > 0) out.append("\n\n")
+                out.append(block)
+            }
+            out.append("\n")
+        }
+        return BackupResult(written, unreadable)
+    }
+
+    private fun backupBlocks(
+        transcript: TranscriptEntity,
+        segments: List<TranscriptSegmentData>,
+        chat: List<TranscriptChatMessageEntity>,
+        locale: Locale,
+        timeZone: TimeZone,
+    ): List<String> {
+        val note = when (transcript.status) {
+            JobStatus.COMPLETED.name -> null
+            JobStatus.RECORDED.name -> "Not transcribed yet."
+            JobStatus.RUNNING.name -> "Still being transcribed when this backup was made."
+            JobStatus.PARTIAL.name -> "Only part of this recording was transcribed."
+            else -> "Transcription did not finish."
+        }
+        fun section(heading: String, blocks: List<String>) = if (blocks.isEmpty()) blocks else listOf(heading) + blocks
+        return headerToMarkdown(transcript, locale, timeZone) +
+            listOfNotNull(note?.let { "*$it*" }) +
+            summaryToMarkdown(transcript) +
+            "## Transcript" +
+            spokenParagraphs(transcript, segments).ifEmpty { listOf("*No text.*") } +
+            section("## English translation", splitIntoDisplayParagraphs(transcript.translatedText.orEmpty())) +
+            section(
+                "## Questions and answers",
+                chat.map { "**${if (it.role == "user") "You" else "AI"}:** ${it.content}" },
+            )
+    }
+
+    /** Paragraphs as on screen, with the speaker's name where the speaker changes. */
+    private fun spokenParagraphs(transcript: TranscriptEntity, segments: List<TranscriptSegmentData>): List<String> {
+        if (segments.none { it.speakerId != null }) return splitIntoDisplayParagraphs(transcript.transcriptText)
+        val names = SpeakerNames.decode(transcript.speakerNamesJson)
+        var previous: String? = null
+        return buildTimedParagraphs(transcript.transcriptText, segments).map { paragraph ->
+            val speaker = paragraph.speakerId?.takeIf { it != previous }
+            previous = paragraph.speakerId
+            if (speaker == null) paragraph.text else "**${SpeakerNames.label(speaker, names)}:** ${paragraph.text}"
+        }
     }
 
     /** The summary as plain text for the clipboard. */
@@ -58,14 +144,16 @@ object TranscriptExporter {
         ).filter { it.isNotEmpty() }.joinToString("\n\n")
     }
 
-    private fun summaryToMarkdown(summary: TranscriptSummaryContent): List<String> {
+    private fun summaryToMarkdown(transcript: TranscriptEntity): List<String> {
+        val summary = TranscriptSummaryParser.fromStorage(
+            transcript.suggestedTitle, transcript.summaryText, transcript.actionItemsJson,
+        ) ?: return emptyList()
         fun section(heading: String, items: List<String>) =
             if (items.isEmpty()) emptyList() else listOf("### $heading", items.joinToString("\n") { "- $it" })
         return listOf("## Summary") +
             listOf(summary.overview).filter { it.isNotEmpty() } +
             section("Key points", summary.keyPoints) +
-            section("Action items", summary.actionItems) +
-            "## Transcript"
+            section("Action items", summary.actionItems)
     }
 
     /**
