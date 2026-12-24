@@ -149,6 +149,8 @@ class TranscriptionCoordinator(
                 translatedText = unchanged?.translatedText,
                 translatedLanguage = unchanged?.translatedLanguage,
                 speakerNamesJson = speakerNamesJson,
+                chatMemorySummary = existingEntity?.chatMemorySummary,
+                chatMemoryUpToMessageId = existingEntity?.chatMemoryUpToMessageId,
             )
             store.upsertTranscript(entity)
             return entity

@@ -10,7 +10,10 @@ import com.parthmule.transcriber.storage.TranscriptEntity
 import com.parthmule.transcriber.storage.TranscriptStore
 import com.parthmule.transcriber.ui.formatCost
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -18,6 +21,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -329,5 +333,84 @@ class TranscriptAssistantTest {
         assertFalse(notice.succeeded)
         assertEquals("Cancelled. Work already done may still be billed.", notice.message)
         assertTrue(assistant.start("job-1", AiTask.TRANSLATION) { done })
+    }
+
+    @Test
+    fun question_isShownUntilAnsweredAndKeptIfItFails() = runTest {
+        val assistant = assistant()
+        val answered = CompletableDeferred<AiNotice>()
+        assistant.ask("job-1", "When?") { answered.await() }
+        runCurrent()
+        assertEquals(mapOf("job-1" to "When?"), assistant.questions.value)
+        assertFalse(assistant.ask("job-1", "Who?") { done })
+        assertEquals(mapOf("job-1" to "When?"), assistant.questions.value)
+
+        answered.complete(AiNotice(AiTask.CHAT, false, "Offline"))
+        runCurrent()
+        assertEquals(mapOf("job-1" to "When?"), assistant.questions.value)
+        assertEquals("Offline", assistant.notices.value["job-1"]?.message)
+
+        assistant.ask("job-1", "When?") { AiNotice(AiTask.CHAT, true, "") }
+        runCurrent()
+        assertTrue(assistant.questions.value.isEmpty())
+    }
+
+    @Test
+    fun clearing_waitsForTheRunningQuestionAndForgetsIt() = runTest {
+        val assistant = assistant()
+        val events = mutableListOf<String>()
+        assistant.ask("job-1", "When?") {
+            try {
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable) { delay(100) }
+                events += "stopped"
+            }
+        }
+        runCurrent()
+
+        assistant.clearChat("job-1") { events += "cleared" }
+
+        assertEquals(listOf("stopped", "cleared"), events)
+        assertTrue(assistant.questions.value.isEmpty())
+        assertTrue(assistant.notices.value.isEmpty())
+        assertTrue(assistant.active.value.isEmpty())
+    }
+
+    @Test
+    fun otherTasks_keepAnUnansweredQuestion() = runTest {
+        val assistant = assistant()
+        assistant.ask("job-1", "When?") { AiNotice(AiTask.CHAT, false, "Offline") }
+        runCurrent()
+        assistant.start("job-1", AiTask.SUMMARY) { done }
+        runCurrent()
+        assertEquals(mapOf("job-1" to "When?"), assistant.questions.value)
+    }
+
+    @Test
+    fun nothingCanBeAskedWhileClearing() = runTest {
+        val assistant = assistant()
+        var cleared = false
+        val screen = launch {
+            assistant.clearChat("job-1") {
+                delay(100)
+                cleared = true
+            }
+        }
+        runCurrent()
+        assertFalse(assistant.ask("job-1", "When?") { done })
+        screen.cancel()
+        delay(200)
+        assertTrue("rotation does not stop it halfway", cleared)
+        assertTrue(assistant.ask("job-1", "When?") { done })
+    }
+
+    @Test
+    fun failedClear_isReportedAndFreesTheTranscript() = runTest {
+        // Like the app's scope, where one failure does not end the others.
+        val assistant = TranscriptAssistant(CoroutineScope(backgroundScope.coroutineContext + SupervisorJob()))
+        val outcome = runCatching { assistant.clearChat("job-1") { error("disk full") } }
+        assertTrue(outcome.exceptionOrNull() is IllegalStateException)
+        assertTrue(assistant.ask("job-1", "When?") { done })
     }
 }

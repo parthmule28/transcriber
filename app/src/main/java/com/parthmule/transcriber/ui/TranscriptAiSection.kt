@@ -39,7 +39,7 @@ import com.parthmule.transcriber.data.CuratedChatModels
 import com.parthmule.transcriber.domain.TranscriptSummaryContent
 import com.parthmule.transcriber.service.AiTask
 
-/** Starts summaries and translations; while one is running it can only be cancelled. */
+/** Starts summaries, translations and the chat; while one is running it can only be cancelled. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiActionChips(
@@ -48,8 +48,13 @@ internal fun AiActionChips(
     hasTranslation: Boolean,
     enabled: Boolean,
     onStart: (AiTask) -> Unit,
+    onOpenChat: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val runningIcon = @Composable {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+    }
+
     @Composable
     fun ActionChip(task: AiTask, label: String, runningLabel: String) {
         val isRunning = runningTask == task
@@ -57,11 +62,7 @@ internal fun AiActionChips(
             onClick = { onStart(task) },
             label = { Text(if (isRunning) runningLabel else label) },
             enabled = enabled && runningTask == null,
-            leadingIcon = if (isRunning) {
-                { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) }
-            } else {
-                null
-            },
+            leadingIcon = if (isRunning) runningIcon else null,
         )
     }
 
@@ -69,6 +70,14 @@ internal fun AiActionChips(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
+        val isAnswering = runningTask == AiTask.CHAT
+        AssistChip(
+            onClick = onOpenChat,
+            label = { Text(if (isAnswering) "Answering…" else "Ask AI") },
+            // The chat can be opened again while it answers.
+            enabled = isAnswering || (enabled && runningTask == null),
+            leadingIcon = if (isAnswering) runningIcon else null,
+        )
         ActionChip(AiTask.SUMMARY, if (hasSummary) "Regenerate" else "Summarize", "Summarizing…")
         ActionChip(AiTask.TRANSLATION, if (hasTranslation) "Translate again" else "Translate to English", "Translating…")
         if (runningTask != null) {

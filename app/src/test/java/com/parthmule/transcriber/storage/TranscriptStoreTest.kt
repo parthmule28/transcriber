@@ -173,4 +173,33 @@ class TranscriptStoreTest {
         store.saveSpeakerNames("job-1", null)
         assertEquals(original, store.getTranscript("job-1"))
     }
+
+    @Test
+    fun chat_isKeptInOrderAndClearedWithItsMemory() = runTest {
+        val store = InMemoryTranscriptStore()
+        val original = entity("job-1", createdAt = 1000L, text = "Hello.")
+        store.upsertTranscript(original)
+        fun message(role: String, content: String, cost: Double? = null) =
+            TranscriptChatMessageEntity(jobId = "job-1", role = role, content = content, cost = cost, createdAtMillis = 5L)
+
+        store.insertChatMessages(listOf(message("user", "Who?"), message("assistant", "Asha.", 0.001)))
+        store.insertChatMessages(listOf(message("user", "When?")))
+
+        val saved = store.getChatMessages("job-1")
+        assertEquals(listOf("Who?", "Asha.", "When?"), saved.map { it.content })
+        assertEquals(saved.map { it.id }, saved.map { it.id }.distinct().sorted())
+        assertTrue(saved.all { it.id > 0 })
+        assertEquals(saved, store.observeChatMessages("job-1").first())
+        assertTrue(store.getChatMessages("job-2").isEmpty())
+
+        store.updateChatMemory("job-1", "They asked who.", saved[1].id)
+        assertEquals(
+            original.copy(chatMemorySummary = "They asked who.", chatMemoryUpToMessageId = saved[1].id),
+            store.getTranscript("job-1"),
+        )
+
+        store.clearChat("job-1")
+        assertTrue(store.getChatMessages("job-1").isEmpty())
+        assertEquals(original, store.getTranscript("job-1"))
+    }
 }

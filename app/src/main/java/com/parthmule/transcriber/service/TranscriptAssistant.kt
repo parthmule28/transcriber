@@ -8,6 +8,7 @@ import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.storage.TranscriptStore
 import com.parthmule.transcriber.ui.formatCost
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,7 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-internal enum class AiTask { SUMMARY, TRANSLATION }
+internal enum class AiTask { SUMMARY, TRANSLATION, CHAT }
 
 /** The outcome of a finished task, waiting to be shown. */
 internal data class AiNotice(val task: AiTask, val succeeded: Boolean, val message: String)
@@ -45,10 +47,25 @@ internal class TranscriptAssistant(private val scope: CoroutineScope) {
     private val _notices = MutableStateFlow<Map<String, AiNotice>>(emptyMap())
     val notices: StateFlow<Map<String, AiNotice>> = _notices.asStateFlow()
 
+    private val _questions = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** The question being answered, or the last one if that failed, for each transcript. */
+    val questions: StateFlow<Map<String, String>> = _questions.asStateFlow()
+
     /** Returns false, doing nothing, while this transcript already has a task. */
-    fun start(jobId: String, task: AiTask, run: suspend () -> AiNotice): Boolean {
+    fun start(jobId: String, task: AiTask, run: suspend () -> AiNotice): Boolean = launch(jobId, task, null, run)
+
+    /** Like [start], for a question about the transcript. */
+    fun ask(jobId: String, question: String, run: suspend () -> AiNotice): Boolean =
+        launch(jobId, AiTask.CHAT, question, run)
+
+    private fun launch(jobId: String, task: AiTask, question: String?, run: suspend () -> AiNotice): Boolean {
+        // Cancelling too late to stop a result from being saved must not report it as cancelled.
+        val isFinished = AtomicBoolean()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val notice = run()
+            isFinished.set(true)
+            if (question != null && notice.succeeded) _questions.update { it - jobId }
             _notices.update { it + (jobId to notice) }
         }
         if (jobs.putIfAbsent(jobId, job) != null) {
@@ -57,14 +74,15 @@ internal class TranscriptAssistant(private val scope: CoroutineScope) {
         }
         _active.update { it + (jobId to task) }
         _notices.update { it - jobId }
+        if (question != null) _questions.update { it + (jobId to question) }
         // Unlike a finally block, this also runs if the task is cancelled before it begins.
         job.invokeOnCompletion { cause ->
-            if (cause is CancellationException) {
+            if (cause is CancellationException && !isFinished.get()) {
                 val notice = AiNotice(task, false, "Cancelled. Work already done may still be billed.")
                 _notices.update { it + (jobId to notice) }
             }
             _active.update { it - jobId }
-            jobs.remove(jobId)
+            jobs.remove(jobId, job)
         }
         job.start()
         return true
@@ -72,6 +90,24 @@ internal class TranscriptAssistant(private val scope: CoroutineScope) {
 
     fun cancel(jobId: String) {
         jobs[jobId]?.cancel()
+    }
+
+    /**
+     * Stops a running task and then runs [clear], during which no other can start, so no answer is
+     * saved afterwards. Throws what [clear] throws. Leaving the screen does not stop it halfway.
+     */
+    suspend fun clearChat(jobId: String, clear: suspend () -> Unit) {
+        var previous: Job? = null
+        val clearing = scope.async(start = CoroutineStart.LAZY) {
+            previous?.cancelAndJoin()
+            clear()
+            _questions.update { it - jobId }
+            _notices.update { it - jobId }
+        }
+        previous = jobs.put(jobId, clearing)
+        clearing.invokeOnCompletion { jobs.remove(jobId, clearing) }
+        clearing.start()
+        clearing.await()
     }
 
     fun consumeNotice(jobId: String) {
@@ -89,7 +125,7 @@ internal suspend fun summarizeTranscript(
     jobId: String,
 ): AiNotice = noticeFor(AiTask.SUMMARY) {
     val sourceText = store.textOf(jobId) ?: return savedNotice(AiTask.SUMMARY, saved = false)
-    val answer = api.completeWithRetry(apiKey, modelId, SUMMARY_PROMPT, sourceText, expectJson = true)
+    val answer = api.completeWithRetry(apiKey, modelId, instructed(SUMMARY_PROMPT, sourceText), expectJson = true)
     val summary = TranscriptSummaryParser.parse(answer.content)
     if (summary.isEmpty) throw OpenRouterException.IncompleteAnswer()
     val saved = store.saveSummary(
@@ -137,7 +173,7 @@ private suspend fun translateParts(
             async {
                 gate.withPermit {
                     api.completeWithRetry(
-                        apiKey, modelId, TRANSLATION_PROMPT, part,
+                        apiKey, modelId, instructed(TRANSLATION_PROMPT, part),
                         // Parts sent together can briefly hold more credit than the balance allows.
                         retryOnCredits = parts.size > 1,
                     ).also { finishedParts.incrementAndGet() }
@@ -154,7 +190,7 @@ private suspend fun translateParts(
 private suspend fun TranscriptStore.textOf(jobId: String): String? =
     getTranscript(jobId)?.transcriptText?.takeIf { it.isNotBlank() }
 
-private inline fun noticeFor(task: AiTask, run: () -> AiNotice): AiNotice = try {
+internal inline fun noticeFor(task: AiTask, run: () -> AiNotice): AiNotice = try {
     run()
 } catch (cancelled: CancellationException) {
     throw cancelled
@@ -175,13 +211,19 @@ private fun savedNotice(task: AiTask, saved: Boolean, label: String = "", cost: 
     },
 )
 
-private suspend fun ChatApi.completeWithRetry(
+private fun instructed(instructions: String, text: String) =
+    listOf(ChatMessagePayload("system", instructions), ChatMessagePayload("user", text))
+
+/** @param allowCutOff return an answer that hit [maxTokens] instead of failing, unless it is empty */
+internal suspend fun ChatApi.completeWithRetry(
     apiKey: String,
     modelId: String,
-    instructions: String,
-    text: String,
+    messages: List<ChatMessagePayload>,
+    reasoningEffort: String = "none",
     expectJson: Boolean = false,
+    maxTokens: Int = MAX_ANSWER_TOKENS,
     retryOnCredits: Boolean = false,
+    allowCutOff: Boolean = false,
 ): ChatCompletionResult {
     var attempt = 1
     while (true) {
@@ -189,11 +231,12 @@ private suspend fun ChatApi.completeWithRetry(
             val answer = complete(
                 apiKey = apiKey,
                 model = modelId,
-                messages = listOf(ChatMessagePayload("system", instructions), ChatMessagePayload("user", text)),
+                messages = messages,
+                reasoningEffort = reasoningEffort,
                 expectJsonObject = expectJson,
-                maxTokens = MAX_ANSWER_TOKENS,
+                maxTokens = maxTokens,
             )
-            if (answer.isCutOff) throw OpenRouterException.IncompleteAnswer()
+            if (answer.isCutOff && (!allowCutOff || answer.content.isBlank())) throw OpenRouterException.IncompleteAnswer()
             return answer
         } catch (error: OpenRouterException) {
             // Only errors that are never billed.

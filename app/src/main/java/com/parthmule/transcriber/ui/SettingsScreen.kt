@@ -422,7 +422,7 @@ fun SettingsScreen(
             ) {
                 Column {
                     Text(
-                        text = "Transcript text is sent to this model only when you ask for a summary or translation.",
+                        text = "Transcript text is sent to this model only when you ask for a summary, translation or answer.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),

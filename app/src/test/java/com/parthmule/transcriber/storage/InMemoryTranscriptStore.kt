@@ -26,6 +26,29 @@ class InMemoryTranscriptStore : TranscriptStore {
         mutex.withLock { this.segments.value += jobId to segments }
     }
 
+    private val chat = MutableStateFlow<List<TranscriptChatMessageEntity>>(emptyList())
+    private var nextChatId = 1L
+
+    override fun observeChatMessages(jobId: String): Flow<List<TranscriptChatMessageEntity>> =
+        chat.map { messages -> messages.filter { it.jobId == jobId } }
+
+    override suspend fun getChatMessages(jobId: String): List<TranscriptChatMessageEntity> =
+        chat.value.filter { it.jobId == jobId }
+
+    override suspend fun insertChatMessages(messages: List<TranscriptChatMessageEntity>) {
+        mutex.withLock { chat.value += messages.map { it.copy(id = nextChatId++) } }
+    }
+
+    override suspend fun updateChatMemory(jobId: String, summary: String?, upToMessageId: Long?) {
+        val existing = getTranscript(jobId) ?: return
+        upsertTranscript(existing.copy(chatMemorySummary = summary, chatMemoryUpToMessageId = upToMessageId))
+    }
+
+    override suspend fun clearChat(jobId: String) {
+        mutex.withLock { chat.value = chat.value.filterNot { it.jobId == jobId } }
+        updateChatMemory(jobId, null, null)
+    }
+
     override fun observeTranscripts(): Flow<List<TranscriptEntity>> =
         transcripts.map { map -> map.values.sortedByDescending { it.createdAtMillis } }
 
@@ -46,6 +69,7 @@ class InMemoryTranscriptStore : TranscriptStore {
             transcripts.value = transcripts.value - id
             chunks.remove(id)
             segments.value -= id
+            chat.value = chat.value.filterNot { it.jobId == id }
         }
     }
 

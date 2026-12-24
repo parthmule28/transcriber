@@ -127,6 +127,32 @@ interface TranscriptDao {
     @Query("UPDATE transcripts SET speakerNamesJson = :speakerNamesJson WHERE id = :id")
     suspend fun updateSpeakerNames(id: String, speakerNamesJson: String?)
 
+    @Query("SELECT * FROM transcript_chat_messages WHERE jobId = :jobId ORDER BY id ASC")
+    fun observeChatMessages(jobId: String): Flow<List<TranscriptChatMessageEntity>>
+
+    @Query("SELECT * FROM transcript_chat_messages WHERE jobId = :jobId ORDER BY id ASC")
+    suspend fun getChatMessages(jobId: String): List<TranscriptChatMessageEntity>
+
+    @Insert
+    suspend fun insertChatMessages(messages: List<TranscriptChatMessageEntity>)
+
+    @Query("DELETE FROM transcript_chat_messages WHERE jobId = :jobId")
+    suspend fun deleteChatMessages(jobId: String)
+
+    @Query(
+        """
+        UPDATE transcripts SET chatMemorySummary = :summary, chatMemoryUpToMessageId = :upToMessageId
+        WHERE id = :jobId
+        """,
+    )
+    suspend fun updateChatMemory(jobId: String, summary: String?, upToMessageId: Long?)
+
+    @Transaction
+    suspend fun clearChat(jobId: String) {
+        deleteChatMessages(jobId)
+        updateChatMemory(jobId, summary = null, upToMessageId = null)
+    }
+
     @Upsert
     suspend fun upsertChunk(chunk: TranscriptChunkEntity)
 }
