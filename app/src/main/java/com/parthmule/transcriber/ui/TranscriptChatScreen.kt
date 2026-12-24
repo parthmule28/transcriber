@@ -12,17 +12,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -117,13 +112,11 @@ internal fun TranscriptChatScreen(
 
     BackHandler(onBack = onClose)
 
-    // Material leaves out the camera cutout, which covers the side of the screen in landscape.
-    val cutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     Scaffold(
-        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(cutout),
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.withSideCutout(),
         topBar = {
             TopAppBar(
-                windowInsets = TopAppBarDefaults.windowInsets.union(cutout),
+                windowInsets = TopAppBarDefaults.windowInsets.withSideCutout(),
                 title = {
                     Column {
                         Text("Ask AI")

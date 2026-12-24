@@ -229,13 +229,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val transcripts: List<TranscriptSummary> by remember(homeSearchQuery) {
+                val transcripts: List<TranscriptSummary>? by remember(homeSearchQuery) {
                     if (homeSearchQuery.isBlank()) {
                         transcriptStore.observeSummaries()
                     } else {
                         transcriptStore.searchSummaries(homeSearchQuery)
                     }
-                }.collectAsStateWithLifecycle(initialValue = emptyList())
+                }.collectAsStateWithLifecycle(initialValue = null)
                 val selectedAudioUri by selectedAudio.uri.collectAsStateWithLifecycle()
                 val activeImport by audioImporter.active.collectAsStateWithLifecycle()
                 val importProblem by audioImporter.problem.collectAsStateWithLifecycle()
@@ -247,7 +247,10 @@ class MainActivity : ComponentActivity() {
                     RecordingServiceState.activeRecording
                         .map { it?.recordingId }
                         .distinctUntilChanged()
-                }.collectAsStateWithLifecycle(initialValue = null)
+                }.collectAsStateWithLifecycle(
+                    // Known at once, so that a rotation does not make its card look new.
+                    initialValue = remember { RecordingServiceState.activeRecording.value?.recordingId },
+                )
                 val lastFinishedRecording by RecordingServiceState.lastFinishedRecording.collectAsStateWithLifecycle()
                 val recordingError by RecordingServiceState.recordingError.collectAsStateWithLifecycle()
 
