@@ -88,6 +88,11 @@ interface TranscriptStore {
     suspend fun getCachedAudioPaths(): List<String> =
         observeTranscripts().first().mapNotNull { it.cachedAudioPath }
 
+    /** The audio of finished transcripts, which is only kept for playback and transcribing again. */
+    suspend fun getCompletedAudio(): List<TranscriptAudio> =
+        observeTranscripts().first().filter { it.status == JobStatus.COMPLETED.name }
+            .mapNotNull { row -> row.cachedAudioPath?.let { TranscriptAudio(row.id, it) } }
+
     /** Forgets where the audio was, after its file is deleted. */
     suspend fun clearAudioPath(id: String) {
         val existing = getTranscript(id) ?: return
@@ -183,6 +188,8 @@ class RoomTranscriptStore(
     }
 
     override suspend fun getCachedAudioPaths(): List<String> = dao.getCachedAudioPaths()
+
+    override suspend fun getCompletedAudio(): List<TranscriptAudio> = dao.getCompletedAudio()
 
     override suspend fun clearAudioPath(id: String) = dao.clearAudioPath(id)
 

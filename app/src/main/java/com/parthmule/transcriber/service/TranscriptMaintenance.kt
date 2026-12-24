@@ -4,6 +4,7 @@ import com.parthmule.transcriber.audio.WavWriter
 import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.network.OpenRouterException
 import com.parthmule.transcriber.storage.JobStatus
+import com.parthmule.transcriber.storage.TranscriptEntity
 import com.parthmule.transcriber.storage.TranscriptStore
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -37,13 +38,65 @@ internal suspend fun removeTranscriptAudio(
     store: TranscriptStore,
     id: String,
     activeIds: () -> Set<String> = ::activeTranscriptIds,
+): Boolean = removeAudioOf(store.getTranscript(id), store, activeIds)
+
+private suspend fun removeAudioOf(
+    transcript: TranscriptEntity?,
+    store: TranscriptStore,
+    activeIds: () -> Set<String>,
 ): Boolean {
-    if (id in activeIds()) return false
-    val audio = store.getTranscript(id)?.cachedAudioPath?.let(::File) ?: return true
+    val audio = transcript?.cachedAudioPath?.let(::File) ?: return true
+    // Last, because a job can start while the transcript is read.
+    if (transcript.id in activeIds()) return false
     // Audio first, as in deleteInactiveTranscripts.
     if (!audio.delete() && audio.exists()) return false
-    store.clearAudioPath(id)
+    store.clearAudioPath(transcript.id)
     return true
+}
+
+internal data class AudioUsage(val count: Int, val bytes: Long)
+
+internal data class AudioCleanup(val freed: AudioUsage, val anyFailed: Boolean)
+
+/** How much audio [removeCompletedAudio] would free. */
+internal suspend fun completedAudioUsage(
+    store: TranscriptStore,
+    activeIds: () -> Set<String> = ::activeTranscriptIds,
+): AudioUsage {
+    val files = completedAudioFiles(store, activeIds).values
+    return AudioUsage(files.size, files.sumOf { it.length() })
+}
+
+/**
+ * Removes the audio of every finished transcript. Unfinished ones need theirs to resume, so each
+ * is checked again right before its file is deleted.
+ */
+internal suspend fun removeCompletedAudio(
+    store: TranscriptStore,
+    activeIds: () -> Set<String> = ::activeTranscriptIds,
+): AudioCleanup {
+    var freed = AudioUsage(0, 0L)
+    var anyFailed = false
+    for ((id, file) in completedAudioFiles(store, activeIds)) {
+        val bytes = file.length()
+        try {
+            val transcript = store.getTranscript(id)
+            if (transcript?.status != JobStatus.COMPLETED.name) continue
+            if (!removeAudioOf(transcript, store, activeIds) && id !in activeIds()) anyFailed = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            anyFailed = true
+        }
+        if (!file.exists()) freed = AudioUsage(freed.count + 1, freed.bytes + bytes)
+    }
+    return AudioCleanup(freed, anyFailed)
+}
+
+private suspend fun completedAudioFiles(store: TranscriptStore, activeIds: () -> Set<String>): Map<String, File> {
+    val rows = store.getCompletedAudio()
+    val active = activeIds()
+    return rows.filter { it.id !in active }.associate { it.id to File(it.cachedAudioPath) }.filterValues { it.isFile }
 }
 
 /** Makes jobs that were running when the app died resumable, leaving the active ones alone. */

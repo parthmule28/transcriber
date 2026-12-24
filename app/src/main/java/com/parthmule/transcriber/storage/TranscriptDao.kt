@@ -83,6 +83,9 @@ interface TranscriptDao {
     @Query("SELECT cachedAudioPath FROM transcripts WHERE cachedAudioPath IS NOT NULL")
     suspend fun getCachedAudioPaths(): List<String>
 
+    @Query("SELECT id, cachedAudioPath FROM transcripts WHERE status = 'COMPLETED' AND cachedAudioPath IS NOT NULL")
+    suspend fun getCompletedAudio(): List<TranscriptAudio>
+
     @Query("UPDATE transcripts SET cachedAudioPath = NULL WHERE id = :id")
     suspend fun clearAudioPath(id: String)
 

@@ -62,6 +62,12 @@ data class TranscriptSummary(
     val updatedAtMillis: Long,
 )
 
+/** Where the audio of transcript [id] is, without loading its text. */
+data class TranscriptAudio(
+    val id: String,
+    val cachedAudioPath: String,
+)
+
 @Entity(
     tableName = "transcript_chunks",
     primaryKeys = ["jobId", "chunkIndex"],
