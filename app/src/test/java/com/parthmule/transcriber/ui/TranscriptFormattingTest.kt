@@ -282,4 +282,11 @@ class TranscriptFormattingTest {
         assertEquals("173 MB", formatMegabytes(172_800_000))
         assertEquals("1382 MB", formatMegabytes(1_382_400_000))
     }
+
+    @Test
+    fun speakerChoice_isOfferedOnlyWhileNothingIsTranscribed() {
+        assertTrue(canChooseSpeakersOnRetry(completedChunks = 0, hasLiveSegments = false))
+        assertFalse("finished parts keep their kind", canChooseSpeakersOnRetry(completedChunks = 1, hasLiveSegments = false))
+        assertFalse("asked in the dialog", canChooseSpeakersOnRetry(completedChunks = 0, hasLiveSegments = true))
+    }
 }

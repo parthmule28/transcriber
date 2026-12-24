@@ -123,6 +123,7 @@ class TranscriptionService : Service() {
                 val jobId = intent.getStringExtra(EXTRA_JOB_ID)
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "Audio recording"
                 val audioPath = intent.getStringExtra(EXTRA_AUDIO_PATH)
+                val chosenModelId = intent.getStringExtra(EXTRA_MODEL_ID)
                 val startOver = intent.getBooleanExtra(EXTRA_START_OVER, false)
                 if (jobId.isNullOrBlank() || audioPath.isNullOrBlank()) {
                     stopSelf()
@@ -171,7 +172,7 @@ class TranscriptionService : Service() {
                             title = title,
                             audioFile = File(audioPath),
                             apiKey = apiKey,
-                            modelId = apiKeyStore.selectedModelId(),
+                            modelId = apiKeyStore.jobModelId(chosenModelId),
                             language = apiKeyStore.selectedLanguageCode(),
                             startOver = startOver,
                         ) { state ->
@@ -318,18 +319,27 @@ class TranscriptionService : Service() {
         const val EXTRA_JOB_ID = "extra_job_id"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_AUDIO_PATH = "extra_audio_path"
+        const val EXTRA_MODEL_ID = "extra_model_id"
         const val EXTRA_START_OVER = "extra_start_over"
 
         private const val CHANNEL_ID = "transcription_progress"
         private const val NOTIFICATION_ID = 1001
         private const val MAX_WAKELOCK_MILLIS = 4L * 60L * 60L * 1000L
 
-        fun start(context: Context, jobId: String, title: String, audioFile: File, startOver: Boolean = false) {
+        fun start(
+            context: Context,
+            jobId: String,
+            title: String,
+            audioFile: File,
+            modelId: String,
+            startOver: Boolean = false,
+        ) {
             val intent = Intent(context, TranscriptionService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_JOB_ID, jobId)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_AUDIO_PATH, audioFile.absolutePath)
+                putExtra(EXTRA_MODEL_ID, modelId)
                 putExtra(EXTRA_START_OVER, startOver)
             }
             ContextCompat.startForegroundService(context, intent)

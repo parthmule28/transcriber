@@ -86,6 +86,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.parthmule.transcriber.data.SttModelChoice
 import com.parthmule.transcriber.service.ActiveJobState
 import com.parthmule.transcriber.service.RecordingServiceState
 import com.parthmule.transcriber.storage.JobStatus
@@ -104,6 +105,7 @@ fun HomeScreen(
     snackbarHostState: SnackbarHostState,
     searchQuery: String,
     isStartingJob: Boolean,
+    sttModels: SttModelChoice,
     updateAvailable: Boolean,
     statusError: String?,
     onSearchQueryChange: (String) -> Unit,
@@ -111,7 +113,7 @@ fun HomeScreen(
     onShareSelected: (List<String>) -> Unit,
     onAudioSelected: (Uri) -> Unit,
     onClearSelectedAudio: () -> Unit,
-    onStartTranscription: (Uri, String) -> Unit,
+    onStartTranscription: (uri: Uri, title: String, withSpeakers: Boolean) -> Unit,
     onCancelTranscription: () -> Unit,
     onStartRecording: () -> Unit,
     onStartLiveRecording: () -> Unit,
@@ -341,6 +343,10 @@ fun HomeScreen(
 
                     if (sharedAudioUri != null && activeJob == null) {
                         val resolvedTitle = displayName ?: sharedAudioUri.lastPathSegment ?: "Audio recording"
+                        var speakersChosen by rememberSaveable(sharedAudioUri.toString()) {
+                            mutableStateOf<Boolean?>(null)
+                        }
+                        val withSpeakers = speakersChosen ?: sttModels.speakersByDefault
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
@@ -370,6 +376,12 @@ fun HomeScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSecondaryContainer,
                                     )
+                                } else {
+                                    SpeakerChoice(
+                                        models = sttModels,
+                                        withSpeakers = withSpeakers,
+                                        onChange = { speakersChosen = it },
+                                    )
                                 }
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -377,7 +389,7 @@ fun HomeScreen(
                                 ) {
                                     if (readyToTranscribe) {
                                         Button(
-                                            onClick = { onStartTranscription(sharedAudioUri, resolvedTitle) },
+                                            onClick = { onStartTranscription(sharedAudioUri, resolvedTitle, withSpeakers) },
                                             enabled = !isStartingJob,
                                         ) {
                                             Text(if (isStartingJob) "Starting…" else "Transcribe")

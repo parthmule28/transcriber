@@ -54,7 +54,27 @@ data class CuratedSttModel(
     val supportsDiarization: Boolean,
     /** Whether `response_format=verbose_json` gives timed segments. Checked live for every model. */
     val supportsVerboseJson: Boolean = true,
-)
+) {
+    /** [priceHint] without its description. */
+    val price: String get() = priceHint.substringBefore(" · ")
+}
+
+/** The models behind the "Transcript" and "With speakers" options, from the choices in Settings. */
+data class SttModelChoice(
+    val plain: CuratedSttModel,
+    val withSpeakers: CuratedSttModel,
+    val speakersByDefault: Boolean,
+) {
+    fun model(withSpeakers: Boolean): CuratedSttModel = if (withSpeakers) this.withSpeakers else plain
+
+    /** The model for the other parts of a job that began with [modelId], so its price does not change. */
+    fun resumeModelId(modelId: String): String =
+        CuratedSttModels.byId(modelId)?.id ?: model(speakersByDefault).id
+
+    /** Whether a job that used [modelId] asked for speakers. */
+    fun hadSpeakers(modelId: String): Boolean =
+        CuratedSttModels.byId(modelId)?.supportsDiarization ?: speakersByDefault
+}
 
 /**
  * Verified ZDR-compliant speech-to-text models on OpenRouter.
@@ -62,6 +82,7 @@ data class CuratedSttModel(
  */
 object CuratedSttModels {
     const val DEFAULT_MODEL_ID = "openai/whisper-large-v3-turbo"
+    const val DEFAULT_SPEAKER_MODEL_ID = "nvidia/nemotron-3.5-transcribe"
 
     val ALL: List<CuratedSttModel> = listOf(
         CuratedSttModel(
@@ -91,6 +112,8 @@ object CuratedSttModels {
     )
 
     val IDS: Set<String> = ALL.map { it.id }.toSet()
+
+    fun byId(id: String?): CuratedSttModel? = ALL.firstOrNull { it.id == id }
 }
 
 data class CuratedChatModel(
@@ -224,9 +247,31 @@ class ApiKeyStore(
     }
 
     fun setSelectedModelId(modelId: String) {
-        require(modelId in CuratedSttModels.IDS) { "Unsupported transcription model." }
+        val model = requireNotNull(CuratedSttModels.byId(modelId)) { "Unsupported transcription model." }
+        val previous = CuratedSttModels.byId(selectedModelId())
+        if (previous != null && previous.supportsDiarization != model.supportsDiarization) {
+            prefs.putString(KEY_OTHER_KIND_MODEL, previous.id)
+        }
         prefs.putString(KEY_SELECTED_MODEL, modelId)
     }
+
+    /** The selected model for its kind, and for the other kind the last one selected or its default. */
+    fun sttModelChoice(): SttModelChoice {
+        val candidates = listOf(
+            selectedModelId(),
+            prefs.getString(KEY_OTHER_KIND_MODEL),
+            CuratedSttModels.DEFAULT_MODEL_ID,
+            CuratedSttModels.DEFAULT_SPEAKER_MODEL_ID,
+        ).mapNotNull(CuratedSttModels::byId)
+        return SttModelChoice(
+            plain = candidates.first { !it.supportsDiarization },
+            withSpeakers = candidates.first { it.supportsDiarization },
+            speakersByDefault = candidates.first().supportsDiarization,
+        )
+    }
+
+    /** The model [chosenId] of a job, or the one in Settings if it has none or it was retired. */
+    fun jobModelId(chosenId: String?): String = CuratedSttModels.byId(chosenId)?.id ?: selectedModelId()
 
     /** Model for summaries, translation and chat. */
     fun selectedChatModelId(): String =
@@ -273,6 +318,7 @@ class ApiKeyStore(
         const val KEY_API_CIPHERTEXT = "openrouter_api_key_ciphertext"
         const val KEY_ZDR_ACKNOWLEDGED = "zdr_acknowledged"
         const val KEY_SELECTED_MODEL = "selected_model_id"
+        const val KEY_OTHER_KIND_MODEL = "other_kind_model_id"
         const val KEY_SELECTED_CHAT_MODEL = "selected_chat_model_id"
         const val KEY_SELECTED_LANGUAGE = "selected_language_code"
         const val KEY_LAST_UPDATE_CHECK = "last_update_check_millis"

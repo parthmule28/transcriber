@@ -208,6 +208,10 @@ internal fun paragraphOffset(text: String, paragraphs: List<String>, index: Int)
     return offset
 }
 
+/** Finished parts keep their kind, and live segments are replaced from a dialog that asks. */
+internal fun canChooseSpeakersOnRetry(completedChunks: Int, hasLiveSegments: Boolean): Boolean =
+    completedChunks == 0 && !hasLiveSegments
+
 /** Label for continuing an unfinished job. Live segments are replaced, so they are never "resumed". */
 internal fun retryLabel(
     status: String,

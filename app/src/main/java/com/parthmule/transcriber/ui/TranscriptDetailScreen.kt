@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -81,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parthmule.transcriber.data.CuratedSttModels
+import com.parthmule.transcriber.data.SttModelChoice
 import com.parthmule.transcriber.domain.LiveRecording
 import com.parthmule.transcriber.domain.SpeakerNames
 import com.parthmule.transcriber.domain.TranscriptAssembler
@@ -114,6 +117,7 @@ internal fun TranscriptDetailScreen(
     transcript: TranscriptEntity,
     isJobRunning: Boolean,
     isThisJobActive: Boolean,
+    sttModels: SttModelChoice,
     aiTask: AiTask?,
     aiNotice: AiNotice?,
     /** Null until loaded. */
@@ -129,8 +133,8 @@ internal fun TranscriptDetailScreen(
     onBack: () -> Unit,
     onRename: (TranscriptEntity, String) -> Unit,
     onRenameSpeaker: (TranscriptEntity, String, String) -> Unit,
-    onRetry: (TranscriptEntity) -> Unit,
-    onRetranscribe: (TranscriptEntity) -> Unit,
+    onRetry: (transcript: TranscriptEntity, modelId: String) -> Unit,
+    onRetranscribe: (transcript: TranscriptEntity, withSpeakers: Boolean) -> Unit,
     onRemoveAudio: (TranscriptEntity) -> Unit,
     onDelete: (TranscriptEntity) -> Unit,
     onStartAi: (TranscriptEntity, AiTask) -> Unit,
@@ -254,6 +258,19 @@ internal fun TranscriptDetailScreen(
         totalChunks = transcript.totalChunks,
         durationSeconds = transcript.durationSeconds,
     )
+
+    val canChooseSpeakers = canRetry && canChooseSpeakersOnRetry(transcript.completedChunks, hasLiveSegments)
+    var retrySpeakersChosen by rememberSaveable(transcript.id) { mutableStateOf<Boolean?>(null) }
+    // Nothing was chosen yet for a recording saved for later. Anything else keeps the kind it has.
+    val isUndecided = transcript.status == JobStatus.RECORDED.name &&
+        cachedAudioFile != null && !isImportedAudio(cachedAudioFile)
+    val retryWithSpeakers = retrySpeakersChosen
+        ?: if (isUndecided) sttModels.speakersByDefault else sttModels.hadSpeakers(transcript.modelId)
+    val retryModelId = if (canChooseSpeakers) {
+        sttModels.model(retryWithSpeakers).id
+    } else {
+        sttModels.resumeModelId(transcript.modelId)
+    }
 
     val paragraphs by produceState(
         initialValue = emptyList<TimedParagraph>(),
@@ -426,7 +443,7 @@ internal fun TranscriptDetailScreen(
                 TextButton(
                     onClick = {
                         confirmResume = false
-                        onRetry(transcript)
+                        onRetry(transcript, retryModelId)
                     },
                 ) {
                     Text("Continue")
@@ -474,17 +491,24 @@ internal fun TranscriptDetailScreen(
     }
 
     if (confirmRetranscribe) {
+        var withSpeakers by remember { mutableStateOf(sttModels.speakersByDefault) }
         AlertDialog(
             onDismissRequest = { confirmRetranscribe = false },
             title = { Text("Re-transcribe audio?") },
             text = {
-                Text("This replaces the current text and removes any summary and translation. Every part is transcribed and billed again using the model and language selected in Settings.")
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("This replaces the current text and removes any summary and translation. Every part is transcribed and billed again, in the language selected in Settings.")
+                    SpeakerChoice(models = sttModels, withSpeakers = withSpeakers, onChange = { withSpeakers = it })
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         confirmRetranscribe = false
-                        onRetranscribe(transcript)
+                        onRetranscribe(transcript, withSpeakers)
                     },
                 ) {
                     Text("Re-transcribe")
@@ -814,6 +838,14 @@ internal fun TranscriptDetailScreen(
                             AudioPlayerCard(player)
                         }
 
+                        if (canChooseSpeakers) {
+                            SpeakerChoice(
+                                models = sttModels,
+                                withSpeakers = retryWithSpeakers,
+                                onChange = { retrySpeakersChosen = it },
+                            )
+                        }
+
                         if (canRetry) {
                             Button(
                                 onClick = {
@@ -827,7 +859,7 @@ internal fun TranscriptDetailScreen(
                                             TranscriptAssembler.isEdited(transcript.transcriptText, loadChunks())
                                         }
                                         val losesAiResults = transcript.summaryText != null || transcript.translatedText != null
-                                        if (edited || losesAiResults) confirmResume = true else onRetry(transcript)
+                                        if (edited || losesAiResults) confirmResume = true else onRetry(transcript, retryModelId)
                                     }
                                 },
                                 enabled = !isJobRunning && aiTask == null,
@@ -854,7 +886,7 @@ internal fun TranscriptDetailScreen(
                                 enabled = !isJobRunning && aiTask == null,
                                 contentPadding = PaddingValues(0.dp),
                             ) {
-                                Text(if (canRetry) "Start over with current settings" else "Re-transcribe with current settings")
+                                Text(if (canRetry) "Start over" else "Re-transcribe")
                             }
                         }
 

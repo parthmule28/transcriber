@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -82,6 +84,7 @@ import com.parthmule.transcriber.storage.TranscriptSummary
 import com.parthmule.transcriber.ui.HomeScreen
 import com.parthmule.transcriber.ui.SelectedAudio
 import com.parthmule.transcriber.ui.SettingsScreen
+import com.parthmule.transcriber.ui.SpeakerChoice
 import com.parthmule.transcriber.ui.TranscriptDetailScreen
 import com.parthmule.transcriber.ui.TranscriptDraft
 import com.parthmule.transcriber.ui.formatBatchShareText
@@ -168,6 +171,7 @@ class MainActivity : ComponentActivity() {
                 }
                 var hasApiKey by remember { mutableStateOf(apiKeyStore.hasStoredKeyCiphertext()) }
                 var zdrAcknowledged by remember { mutableStateOf(apiKeyStore.isZdrAcknowledged()) }
+                var sttModels by remember { mutableStateOf(apiKeyStore.sttModelChoice()) }
                 var availableUpdate by remember {
                     mutableStateOf(apiKeyStore.availableUpdate(BuildConfig.VERSION_NAME))
                 }
@@ -393,6 +397,9 @@ class MainActivity : ComponentActivity() {
                     }
                     val trimmedTitle = titleDraft.trim().ifEmpty { finishedRecording.title }
                     val readyToTranscribe = hasApiKey && zdrAcknowledged
+                    var withSpeakers by remember(finishedRecording.jobId) {
+                        mutableStateOf(sttModels.speakersByDefault)
+                    }
 
                     AlertDialog(
                         onDismissRequest = {
@@ -408,7 +415,10 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 Text(
                                     text = formatDuration(finishedRecording.durationSeconds),
                                     style = MaterialTheme.typography.bodySmall,
@@ -421,6 +431,13 @@ class MainActivity : ComponentActivity() {
                                     label = { Text("Title") },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                                if (!finishedRecording.alreadyTranscribed && readyToTranscribe) {
+                                    SpeakerChoice(
+                                        models = sttModels,
+                                        withSpeakers = withSpeakers,
+                                        onChange = { withSpeakers = it },
+                                    )
+                                }
                             }
                         },
                         confirmButton = {
@@ -441,6 +458,7 @@ class MainActivity : ComponentActivity() {
                                                 jobId = finishedRecording.jobId,
                                                 title = trimmedTitle,
                                                 audioFile = File(finishedRecording.audioPath),
+                                                modelId = sttModels.model(withSpeakers).id,
                                             )
                                         } else {
                                             navigateTo(Screen.Settings)
@@ -478,6 +496,7 @@ class MainActivity : ComponentActivity() {
 
                 fun refreshSettingsState() {
                     zdrAcknowledged = apiKeyStore.isZdrAcknowledged()
+                    sttModels = apiKeyStore.sttModelChoice()
                     hasApiKey = apiKeyStore.hasStoredKeyCiphertext()
                     scope.launch {
                         hasApiKey = withContext(Dispatchers.IO) { apiKeyStore.hasKey() }
@@ -536,6 +555,7 @@ class MainActivity : ComponentActivity() {
                                 transcript = loaded,
                                 isJobRunning = activeJob != null || activeImport != null,
                                 isThisJobActive = activeJob?.jobId == loaded.id,
+                                sttModels = sttModels,
                                 aiTask = aiTasks[loaded.id],
                                 aiNotice = aiNotices[loaded.id],
                                 chatMessages = chatMessages,
@@ -573,7 +593,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 },
-                                onRetry = { target ->
+                                onRetry = { target, modelId ->
                                     if (target.status == JobStatus.RECORDED.name && (!hasApiKey || !zdrAcknowledged)) {
                                         navigateTo(Screen.Settings)
                                     } else {
@@ -584,12 +604,13 @@ class MainActivity : ComponentActivity() {
                                                 jobId = target.id,
                                                 title = target.title,
                                                 audioFile = cachedFile,
+                                                modelId = modelId,
                                             )
                                             navigateTo(Screen.Home)
                                         }
                                     }
                                 },
-                                onRetranscribe = { target ->
+                                onRetranscribe = { target, withSpeakers ->
                                     if (!hasApiKey || !zdrAcknowledged) {
                                         navigateTo(Screen.Settings)
                                     } else {
@@ -600,6 +621,7 @@ class MainActivity : ComponentActivity() {
                                                 jobId = target.id,
                                                 title = target.title,
                                                 audioFile = cachedFile,
+                                                modelId = sttModels.model(withSpeakers).id,
                                                 startOver = true,
                                             )
                                             navigateTo(Screen.Home)
@@ -691,6 +713,7 @@ class MainActivity : ComponentActivity() {
                         snackbarHostState = homeSnackbarHostState,
                         searchQuery = homeSearchQuery,
                         isStartingJob = activeImport != null,
+                        sttModels = sttModels,
                         updateAvailable = availableUpdate != null,
                         statusError = statusError,
                         onSearchQueryChange = { homeSearchQuery = it },
@@ -704,7 +727,7 @@ class MainActivity : ComponentActivity() {
                             statusError = null
                             selectedAudio.select(null)
                         },
-                        onStartTranscription = { uri, title ->
+                        onStartTranscription = { uri, title, withSpeakers ->
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                 ContextCompat.checkSelfPermission(
                                     this@MainActivity,
@@ -715,7 +738,7 @@ class MainActivity : ComponentActivity() {
                             }
                             statusError = null
                             val appContext = applicationContext
-                            val modelId = apiKeyStore.selectedModelId()
+                            val modelId = sttModels.model(withSpeakers).id
                             val newImport = AudioImport(UUID.randomUUID().toString(), uri.toString(), title)
                             val started = audioImporter.start(newImport) { import ->
                                 importAudio(
@@ -728,7 +751,7 @@ class MainActivity : ComponentActivity() {
                                         AudioChunkExtractor(appContext).probeDurationSeconds(Uri.fromFile(file))
                                     },
                                     startTranscription = { file ->
-                                        TranscriptionService.start(appContext, import.id, title, file)
+                                        TranscriptionService.start(appContext, import.id, title, file, modelId)
                                     },
                                 )
                             }
